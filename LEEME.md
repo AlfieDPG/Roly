@@ -3,6 +3,8 @@
 La mesa compartida de la partida: fichas con imagen, dados en tiempo real, personajes, regiones
 y modo combate. Todo lo que uno cambia lo ven los demás al instante.
 
+**👉 Abrir la web: <https://alfiedpg.github.io/Roly/>**
+
 - **Web:** React + Vite. Se publica gratis en GitHub Pages.
 - **Datos:** Firebase (inicio de sesión y Firestore), plan gratuito Spark. Sin tarjeta.
 - **Imágenes:** se reducen en el navegador y se guardan dentro de Firestore, así que no hace
