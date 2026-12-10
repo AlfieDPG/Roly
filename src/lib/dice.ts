@@ -73,3 +73,37 @@ export function statFormula(formula: string, value: number): string {
   const v = Number.isFinite(value) ? value : 0
   return formula.replace(/\+\s*\{stat\}/g, v < 0 ? `-${-v}` : `+${v}`).replace(/\{stat\}/g, String(v))
 }
+
+const ANIMATABLE = new Set([4, 6, 8, 10, 12, 20, 100])
+const MAX_ANIMATED = 20
+
+/**
+ * Convierte una tirada ya hecha en la notación de los dados 3D con el resultado forzado
+ * («2d20+1d6@15,3,4»): los dados ruedan con física, pero caen en lo que ya salió.
+ * El d100 se representa como en la mesa: un dado de decenas (00-90) y un d10 de unidades.
+ * Devuelve null si no hay nada que animar (solo números, o dados raros como un d7).
+ */
+export function toAnimation(parts: RollPart[]): string | null {
+  const groups = new Map<string, number[]>()
+  const push = (type: string, v: number) => groups.set(type, [...(groups.get(type) ?? []), v])
+  let count = 0
+  for (const p of parts) {
+    for (const d of p.dice) {
+      if (!ANIMATABLE.has(d.sides)) continue
+      if (d.sides === 100) {
+        // 100 = «00» + «0». El resto: decenas (10-90, o 100 para «00») y unidades (1-10, 10 es «0»).
+        const tens = d.v === 100 ? 100 : Math.floor(d.v / 10) * 10 || 100
+        const units = d.v % 10 || 10
+        push('d100', tens)
+        push('d10', units)
+        count += 2
+      } else {
+        push(`d${d.sides}`, d.v)
+        count++
+      }
+    }
+  }
+  if (!count || count > MAX_ANIMATED) return null
+  const sets = [...groups.entries()]
+  return sets.map(([t, v]) => `${v.length}${t}`).join('+') + '@' + sets.flatMap(([, v]) => v).join(',')
+}

@@ -1,31 +1,32 @@
-import { setDoc } from 'firebase/firestore'
 import { useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Empty, ImagePicker, Loading, Portrait, PrivateNotes, TagsInput } from '../components/ui'
-import { memberName, useCampaign } from '../lib/campaign'
-import { deleteEntry, entriesQuery, saveEntry, subDoc } from '../lib/data'
-import { useDoc, useQuery } from '../lib/hooks'
+import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom'
+import { Empty, Icon, ImagePicker, Modal, Portrait, PrivateNotes, TagsInput } from '../components/ui'
+import { setEntryRevealed, useCampaign } from '../lib/campaign'
+import type { TableOutlet } from './CampaignLayout'
 import type { Entry, EntryKind } from '../lib/types'
 
 const TEXT = {
-  npc: { title: 'Personajes', one: 'personaje', new: 'Nuevo personaje', empty: 'Todavía no habéis apuntado a nadie. Cada persona que conozcáis en la partida, aquí.' },
-  region: { title: 'Regiones', one: 'región', new: 'Nueva región', empty: 'Todavía no hay regiones. Ciudades, reinos, mazmorras, facciones…' },
-}
-
-/** Todas las entradas que el usuario puede ver, de los dos tipos (para enlazar PNJs con regiones). */
-function useEntries() {
-  const { campaign, isGM } = useCampaign()
-  return useQuery<Entry>(entriesQuery(campaign.id, isGM), `entries:${campaign.id}:${isGM}`)
+  npc: {
+    title: 'PNJ',
+    new: 'Nuevo PNJ',
+    empty: (gm: boolean) => (gm ? 'Todavía no hay nadie. Cada persona que conozcan en la partida, aquí.' : 'El máster aún no ha añadido a nadie.'),
+  },
+  region: {
+    title: 'Regiones',
+    new: 'Nueva región',
+    empty: (gm: boolean) => (gm ? 'Todavía no hay regiones. Ciudades, reinos, mazmorras, facciones…' : 'El máster aún no ha añadido ninguna región.'),
+  },
 }
 
 export function EntryList({ kind }: { kind: EntryKind }) {
-  const { isGM, notes } = useCampaign()
-  const { data, loading } = useEntries()
+  const { isGM, notes, entries } = useCampaign()
+  const [creating, setCreating] = useState(false)
+  const nav = useNavigate()
   const [search, setSearch] = useState('')
   const [tag, setTag] = useState('')
 
-  const ofKind = data.filter((e) => e.kind === kind)
-  const regions = new Map(data.filter((e) => e.kind === 'region').map((r) => [r.id, r.name]))
+  const ofKind = entries.filter((e) => e.kind === kind)
+  const regions = new Map(entries.filter((e) => e.kind === 'region').map((r) => [r.id, r.name]))
   const tags = [...new Set(ofKind.flatMap((e) => e.tags))].sort((a, b) => a.localeCompare(b, 'es'))
   const q = search.trim().toLowerCase()
   const shown = ofKind
@@ -36,36 +37,52 @@ export function EntryList({ kind }: { kind: EntryKind }) {
   return (
     <div className="page">
       <header className="page-head">
-        <h1>{TEXT[kind].title}</h1>
-        <Link className="btn primary" to="nuevo">
-          + {TEXT[kind].new}
-        </Link>
-      </header>
-      <div className="filters">
-        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar (también en tus notas)…" />
-        {tags.length > 0 && (
-          <div className="tag-filter">
-            <button className={`tag ${!tag ? 'active' : ''}`} onClick={() => setTag('')}>
-              Todas
-            </button>
-            {tags.map((t) => (
-              <button key={t} className={`tag ${tag === t ? 'active' : ''}`} onClick={() => setTag(tag === t ? '' : t)}>
-                {t}
-              </button>
-            ))}
-          </div>
+        <h1 className={`section-title sec-${kind === 'npc' ? 'pnj' : 'regiones'}`}>
+          <Icon name={kind === 'npc' ? 'two-shadows' : 'treasure-map'} /> {TEXT[kind].title}
+        </h1>
+        {isGM && (
+          <button className="btn primary" onClick={() => setCreating(true)}>
+            + {TEXT[kind].new}
+          </button>
         )}
-      </div>
-      {loading ? (
-        <Loading />
-      ) : ofKind.length === 0 ? (
-        <Empty>{TEXT[kind].empty}</Empty>
+      </header>
+      {creating && (
+        <Modal title={TEXT[kind].new} onClose={() => setCreating(false)} wide>
+          <EntryEditor
+            kind={kind}
+            entry={null}
+            onDone={(newId) => {
+              setCreating(false)
+              if (newId) nav(newId)
+            }}
+          />
+        </Modal>
+      )}
+      {ofKind.length > 0 && (
+        <div className="filters">
+          <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar (también en tus notas)…" />
+          {tags.length > 0 && (
+            <div className="tag-filter">
+              <button className={`tag ${!tag ? 'active' : ''}`} onClick={() => setTag('')}>
+                Todas
+              </button>
+              {tags.map((t) => (
+                <button key={t} className={`tag ${tag === t ? 'active' : ''}`} onClick={() => setTag(tag === t ? '' : t)}>
+                  {t}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {ofKind.length === 0 ? (
+        <Empty>{TEXT[kind].empty(isGM)}</Empty>
       ) : shown.length === 0 ? (
         <Empty>No hay nada que coincida.</Empty>
       ) : (
         <div className="grid">
           {shown.map((e) => (
-            <Link key={e.id} to={e.id} className={`card char-card ${e.revealed ? '' : 'hidden-entry'}`}>
+            <Link key={e.id} to={e.id} className={`card entry-card ${e.revealed ? '' : 'hidden-entry'}`}>
               <Portrait src={e.image} name={e.name} />
               <div>
                 <h3>
@@ -73,16 +90,8 @@ export function EntryList({ kind }: { kind: EntryKind }) {
                   {isGM && !e.revealed && <span className="badge">Oculto</span>}
                 </h3>
                 {e.summary && <p className="concept">{e.summary}</p>}
-                {kind === 'npc' && e.regionId && regions.get(e.regionId) && <p className="hint">📍 {regions.get(e.regionId)}</p>}
-                {e.tags.length > 0 && (
-                  <div className="tags">
-                    {e.tags.map((t) => (
-                      <span key={t} className="tag">
-                        {t}
-                      </span>
-                    ))}
-                  </div>
-                )}
+                {kind === 'npc' && e.regionId && regions.get(e.regionId) && <p className="hint with-icon"><Icon name="pin" /> {regions.get(e.regionId)}</p>}
+                {notes[e.id]?.trim() && <p className="hint with-icon"><Icon name="quill" /> Tienes notas</p>}
               </div>
             </Link>
           ))}
@@ -94,50 +103,50 @@ export function EntryList({ kind }: { kind: EntryKind }) {
 
 export function EntryDetail({ kind }: { kind: EntryKind }) {
   const { id = '' } = useParams()
-  const { campaign, isGM, uid, notes, saveNote } = useCampaign()
-  const { data, loading } = useEntries()
+  const { campaign, isGM, notes, secrets, entries, board, tokens, act } = useCampaign()
+  const { placeEntry } = useOutletContext<TableOutlet>()
   const isNew = id === 'nuevo'
-  const entry = data.find((e) => e.id === id)
+  const entry = entries.find((e) => e.id === id)
   const [editing, setEditing] = useState(false)
   const nav = useNavigate()
+  const base = `/p/${campaign.id}`
 
   if (isNew) {
+    if (!isGM) return <Empty>Solo el máster puede añadir.</Empty>
     return (
-      <div className="page">
-        <Link to=".." relative="path" className="back">
-          ← {TEXT[kind].title}
-        </Link>
-        <EntryEditor kind={kind} entry={null} all={data} onDone={(newId) => nav(newId ? `../${newId}` : '..', { relative: 'path', replace: true })} />
-      </div>
+      <Modal title={TEXT[kind].new} onClose={() => nav('..', { relative: 'path', replace: true })} wide>
+        <EntryEditor kind={kind} entry={null} onDone={(newId) => nav(newId ? `../${newId}` : '..', { relative: 'path', replace: true })} />
+      </Modal>
     )
   }
-  if (loading) return <Loading />
   if (!entry || entry.kind !== kind)
     return (
       <div className="page">
         <Empty>
-          No existe, el máster lo ha ocultado o lo han borrado. <Link to=".." relative="path">Volver</Link>
+          No existe, está oculto o lo han borrado. <Link to=".." relative="path">Volver</Link>
         </Empty>
       </div>
     )
 
-  const region = data.find((e) => e.id === entry.regionId)
-  const people = kind === 'region' ? data.filter((e) => e.kind === 'npc' && e.regionId === entry.id) : []
-  const canEdit = isGM || entry.revealed
-  const canDelete = isGM || entry.createdBy === uid
+  const region = entries.find((e) => e.id === entry.regionId)
+  const people = kind === 'region' ? entries.filter((e) => e.kind === 'npc' && e.regionId === entry.id) : []
+  const shownToAll = board.spotlight?.kind === 'entry' && board.spotlight.id === entry.id
 
   return (
     <div className="page">
       <Link to=".." relative="path" className="back">
         ← {TEXT[kind].title}
       </Link>
-      {editing ? (
-        <EntryEditor kind={kind} entry={entry} all={data} onDone={() => setEditing(false)} />
-      ) : (
+      {editing && (
+        <Modal title={`Editar ${entry.name}`} onClose={() => setEditing(false)} wide>
+          <EntryEditor kind={kind} entry={entry} onDone={() => setEditing(false)} />
+        </Modal>
+      )}
+      {(
         <>
-          <header className="sheet-head">
-            <Portrait src={entry.image} name={entry.name} size="lg" />
-            <div className="sheet-title">
+          <header className="entry-head">
+            <Portrait src={entry.image} name={entry.name} size="xl" />
+            <div className="entry-title">
               <h1>
                 {entry.name}
                 {!entry.revealed && <span className="badge">Oculto a los jugadores</span>}
@@ -145,7 +154,7 @@ export function EntryDetail({ kind }: { kind: EntryKind }) {
               {entry.summary && <p className="concept">{entry.summary}</p>}
               {region && (
                 <p>
-                  📍 <Link to={`../../regiones/${region.id}`} relative="path">{region.name}</Link>
+                  <Icon name="pin" /> <Link to={`${base}/regiones/${region.id}`}>{region.name}</Link>
                 </p>
               )}
               {entry.tags.length > 0 && (
@@ -157,39 +166,56 @@ export function EntryDetail({ kind }: { kind: EntryKind }) {
                   ))}
                 </div>
               )}
-              <p className="hint">Añadido por {memberName(campaign, entry.createdBy)}</p>
-              <div className="row">
-                {canEdit && (
-                  <button className="btn" onClick={() => setEditing(true)}>
-                    ✎ Editar
+              {isGM && (
+                <div className="row wrap">
+                  <button className="btn primary" onClick={() => setEditing(true)}>
+                    <Icon name="quill-ink" /> Editar
                   </button>
-                )}
-                {canDelete && (
+                  {kind === 'npc' && (
+                    <button className="btn" onClick={() => placeEntry(entry)} title="Ponerlo en el centro de la vista (y revelarlo)">
+                      <Icon name="meeple" /> Al tablero{tokens.some((t) => t.refId === entry.id) ? ' (otra vez)' : ''}
+                    </button>
+                  )}
+                  <button
+                    className="btn"
+                    onClick={async () => {
+                      // Para enseñarlo a todos, los jugadores tienen que poder leerlo.
+                      if (!shownToAll) await setEntryRevealed(act, entry, true)
+                      await act.updateBoard({ spotlight: shownToAll ? null : { kind: 'entry', id: entry.id } })
+                    }}
+                  >
+                    {shownToAll ? 'Dejar de mostrar' : 'Mostrar a todos'}
+                  </button>
+                  <button className="btn ghost" onClick={() => setEntryRevealed(act, entry, !entry.revealed)}>
+                    <Icon name={entry.revealed ? 'sight-disabled' : 'eyeball'} /> {entry.revealed ? 'Ocultar a los jugadores' : 'Revelar a los jugadores'}
+                  </button>
                   <button
                     className="btn ghost danger"
                     onClick={async () => {
                       if (!confirm(`¿Borrar «${entry.name}» para todos?`)) return
-                      await deleteEntry(campaign.id, entry.id, isGM)
+                      await act.deleteEntry(entry.id)
                       nav('..', { relative: 'path' })
                     }}
                   >
                     Borrar
                   </button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           </header>
-          <section className="panel">
-            <h3>Lo que sabe el grupo</h3>
-            {entry.description.trim() ? <p className="prose">{entry.description}</p> : <p className="hint">Nada todavía.</p>}
-          </section>
+          {entry.description.trim() && (
+            <section className="panel">
+              <h3>Lo que sabe el grupo</h3>
+              <p className="prose">{entry.description}</p>
+            </section>
+          )}
           {people.length > 0 && (
             <section className="panel">
-              <h3>Personajes de aquí</h3>
+              <h3>PNJ de aquí</h3>
               <div className="chips">
                 {people.map((p) => (
-                  <Link key={p.id} to={`../../personajes/${p.id}`} relative="path" className="chip">
-                    <Portrait src={p.image} name={p.name} size="sm" /> {p.name}
+                  <Link key={p.id} to={`${base}/pnj/${p.id}`} className="chip">
+                    <Portrait src={p.image} name={p.name} size="xs" round /> {p.name}
                   </Link>
                 ))}
               </div>
@@ -197,51 +223,43 @@ export function EntryDetail({ kind }: { kind: EntryKind }) {
           )}
         </>
       )}
-      {isGM && <GMSecret id={entry.id} />}
-      <PrivateNotes title="Tus notas" value={notes[entry.id] ?? ''} onSave={(t) => saveNote(entry.id, t)} />
+      <div className="panel">
+        {isGM ? (
+          <PrivateNotes title="Secretos del máster" hint="Solo lo ves tú, el máster" value={secrets[entry.id] ?? ''} onSave={(t) => act.saveSecret(entry.id, t)} />
+        ) : (
+          <PrivateNotes title="Tus notas" value={notes[entry.id] ?? ''} onSave={(t) => act.saveNote(entry.id, t)} />
+        )}
+      </div>
     </div>
   )
 }
 
-function GMSecret({ id }: { id: string }) {
-  const { campaign } = useCampaign()
-  const ref = subDoc(campaign.id, 'secrets', id)
-  const { data, loading } = useDoc<{ text: string }>(ref, `secret:${campaign.id}:${id}`)
-  if (loading) return null
-  return (
-    <PrivateNotes
-      title="Secretos del máster"
-      value={data?.text ?? ''}
-      onSave={(text) => setDoc(subDoc(campaign.id, 'secrets', id), { text })}
-    />
-  )
-}
+const strip = (e: Entry): Omit<Entry, 'id'> => ({
+  kind: e.kind,
+  name: e.name,
+  image: e.image,
+  summary: e.summary,
+  description: e.description,
+  tags: e.tags,
+  regionId: e.regionId,
+  revealed: e.revealed,
+  createdBy: e.createdBy,
+})
 
-function EntryEditor({ kind, entry, all, onDone }: { kind: EntryKind; entry: Entry | null; all: Entry[]; onDone: (id?: string) => void }) {
-  const { campaign, uid, isGM } = useCampaign()
+function EntryEditor({ kind, entry, onDone }: { kind: EntryKind; entry: Entry | null; onDone: (id?: string) => void }) {
+  const { uid, entries, act } = useCampaign()
   const [e, setE] = useState<Omit<Entry, 'id'>>(
-    entry ?? { kind, name: '', image: '', summary: '', description: '', tags: [], regionId: '', revealed: true, createdBy: uid },
+    entry ? strip(entry) : { kind, name: '', image: '', summary: '', description: '', tags: [], regionId: '', revealed: false, createdBy: uid },
   )
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const regions = useMemo(() => all.filter((r) => r.kind === 'region').sort((a, b) => a.name.localeCompare(b.name, 'es')), [all])
+  const regions = useMemo(() => entries.filter((r) => r.kind === 'region').sort((a, b) => a.name.localeCompare(b.name, 'es')), [entries])
 
   async function save() {
     setBusy(true)
     setError('')
     try {
-      // Se copia campo a campo para no guardar de vuelta el id ni la fecha que trae el documento leído.
-      const id = await saveEntry(campaign.id, entry?.id ?? null, {
-        kind: e.kind,
-        name: e.name.trim(),
-        image: e.image,
-        summary: e.summary,
-        description: e.description,
-        tags: e.tags,
-        regionId: e.regionId,
-        revealed: e.revealed,
-        createdBy: e.createdBy,
-      })
+      const id = await act.saveEntry(entry?.id ?? null, { ...e, name: e.name.trim() })
       onDone(entry ? undefined : id)
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se ha podido guardar')
@@ -251,14 +269,14 @@ function EntryEditor({ kind, entry, all, onDone }: { kind: EntryKind; entry: Ent
 
   return (
     <form
-      className="editor"
+      className="entry-editor"
       onSubmit={(ev) => {
         ev.preventDefault()
         save()
       }}
     >
-      <div className="editor-top">
-        <ImagePicker value={e.image} name={e.name} onChange={(image) => setE({ ...e, image })} />
+      <div className="entry-editor-top">
+        <ImagePicker value={e.image} name={e.name} onChange={(image) => setE({ ...e, image })} size="lg" />
         <div className="editor-fields">
           <label>
             Nombre
@@ -290,17 +308,17 @@ function EntryEditor({ kind, entry, all, onDone }: { kind: EntryKind; entry: Ent
             Etiquetas
             <TagsInput value={e.tags} onChange={(tags) => setE({ ...e, tags })} />
           </label>
-          {isGM && (
-            <label className="check">
-              <input type="checkbox" checked={!e.revealed} onChange={(ev) => setE({ ...e, revealed: !ev.target.checked })} />
-              Ocultar a los jugadores (solo lo verás tú hasta que lo reveles)
-            </label>
-          )}
+          <label className="check">
+            <input type="checkbox" checked={!e.revealed} onChange={(ev) => setE({ ...e, revealed: !ev.target.checked })} />
+            Oculto a los jugadores (se revela solo al ponerlo en el tablero o al mostrarlo a todos)
+          </label>
         </div>
       </div>
       <label className="panel">
-        <h3>Lo que sabe el grupo</h3>
-        <textarea rows={10} value={e.description} onChange={(ev) => setE({ ...e, description: ev.target.value })} />
+        <h3>
+          Lo que sabe el grupo <span className="hint">(lo ven los jugadores cuando se revela; lo secreto, en «Secretos del máster»)</span>
+        </h3>
+        <textarea rows={8} value={e.description} onChange={(ev) => setE({ ...e, description: ev.target.value })} />
       </label>
       <div className="sticky-actions">
         {error && <span className="error">{error}</span>}

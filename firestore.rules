@@ -6,19 +6,30 @@ rules_version = '2';
 //
 // Resumen:
 //   users/{uid}                 -> nombre visible. Lo lee cualquiera con sesión; lo escribe su dueño.
+//     library/{id}              -> «Mis personajes»: personajes preparados fuera de las partidas. Solo su dueño.
 //   invites/{código}            -> qué partida corresponde a cada código de invitación.
 //   campaigns/{id}              -> la partida: nombre, máster, miembros, estadísticas y secciones.
 //                                  Solo la leen sus miembros. La cambia el máster. Un jugador solo
 //                                  puede unirse (con el código correcto) y cambiar su propio nombre.
 //     characters/{id}           -> parte pública de cada personaje jugador (nombre, imagen). Todo el grupo.
-//     sheets/{id}               -> la ficha completa. Si el personaje no es público, solo su dueño y el máster.
-//     entries/{id}              -> PNJs y regiones. Los ocultos («revealed» falso) solo los ve el máster.
-//                                  Cualquiera del grupo añade y corrige los visibles; ocultar es cosa del máster.
+//     sheets/{id}               -> la ficha completa. Solo su dueño y el máster (lo revelado va en el personaje).
+//     entries/{id}              -> PNJs y regiones. Solo los crea y cambia el máster. Los ocultos
+//                                  («revealed» falso) solo los ve él.
+//     foes/{id}                 -> enemigos preparados (foto, vida, bono). Solo el máster.
 //     secrets/{id}              -> notas del máster sobre un PNJ o región. Solo el máster.
 //     notes/{uid}               -> notas privadas de cada uno sobre personajes y lugares. Solo su dueño.
 //     rolls/{id}                -> tiradas públicas. Todo el grupo. No se pueden cambiar.
 //     secretRolls/{id}          -> tiradas ocultas. Solo quien tira y el máster.
 //     combat/current            -> el combate en curso. Lo ve el grupo; lo lleva el máster.
+//     board/state, board/custom -> fondo, cuadrícula y lo que se enseña en grande. Lo ve el grupo; lo cambia el máster.
+//     tokens/{id}               -> fichas redondas del tablero. Las pone y quita el máster; cada jugador
+//                                  puede poner y mover (solo mover) la de su propio personaje.
+//     boardImages/{id}          -> imágenes que el máster pone en el tablero.
+//     chat/{id}                 -> chat general. Todo el grupo; cada uno escribe con su nombre.
+//     whispers/{uid}/msgs/{id}  -> privado de cada jugador con el máster. Solo ese jugador y el máster.
+//     items/{id}                -> objetos preparados por el máster para entregar. Solo el máster.
+//     maps/{id}                 -> mapas dibujados guardados por el máster. Solo el máster.
+//     pings/{uid}               -> la última señal (doble clic) de cada uno. Cada uno escribe la suya.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -32,6 +43,10 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if signedIn();
       allow write: if signedIn() && me() == uid;
+
+      match /library/{id} {
+        allow read, write: if signedIn() && me() == uid;
+      }
     }
 
     match /invites/{code} {
@@ -92,23 +107,23 @@ service cloud.firestore {
         function character() { return get(/databases/$(database)/documents/campaigns/$(cid)/characters/$(id)).data; }
         function characterAfter() { return getAfter(/databases/$(database)/documents/campaigns/$(cid)/characters/$(id)).data; }
 
-        allow read: if isMember(cid)
-          && (character().sheetPublic == true || character().ownerId == me() || isGM(cid));
+        // La ficha entera solo la leen su dueño y el máster. Lo que se enseña a los demás
+        // se copia en el personaje (campo «shown»).
+        allow read: if isMember(cid) && (character().ownerId == me() || isGM(cid));
         allow create, update: if isMember(cid) && (characterAfter().ownerId == me() || isGM(cid));
         allow delete: if isMember(cid) && (character().ownerId == me() || isGM(cid));
       }
 
       match /entries/{id} {
         allow read: if isMember(cid) && (resource.data.revealed == true || isGM(cid));
-        allow create: if isMember(cid)
-          && request.resource.data.createdBy == me()
-          && (request.resource.data.revealed == true || isGM(cid));
-        allow update: if isMember(cid)
-          && (isGM(cid) || (resource.data.revealed == true && request.resource.data.revealed == true));
-        allow delete: if isMember(cid) && (isGM(cid) || resource.data.createdBy == me());
+        allow write: if isGM(cid);
       }
 
       match /secrets/{id} {
+        allow read, write: if isGM(cid);
+      }
+
+      match /foes/{id} {
         allow read, write: if isGM(cid);
       }
 
@@ -137,6 +152,63 @@ service cloud.firestore {
       match /combat/{doc} {
         allow read: if isMember(cid);
         allow write: if isGM(cid);
+      }
+
+      match /board/{doc} {
+        allow read: if isMember(cid);
+        allow write: if isGM(cid);
+      }
+
+      match /boardImages/{id} {
+        allow read: if isMember(cid);
+        allow write: if isGM(cid);
+      }
+
+      match /tokens/{id} {
+        // La ficha del propio personaje jugador: la puede poner, mover y quitar su dueño.
+        function ownPC(data) {
+          return data.kind == 'pc' && data.ownerId == me()
+            && get(/databases/$(database)/documents/campaigns/$(cid)/characters/$(data.refId)).data.ownerId == me();
+        }
+        allow read: if isMember(cid);
+        allow create: if isMember(cid) && (isGM(cid) || ownPC(request.resource.data));
+        allow update: if isMember(cid) && (isGM(cid)
+          || (resource.data.kind == 'pc' && resource.data.ownerId == me()
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['x', 'y'])));
+        allow delete: if isMember(cid) && (isGM(cid) || (resource.data.kind == 'pc' && resource.data.ownerId == me()));
+      }
+
+      match /chat/{id} {
+        allow read: if isMember(cid);
+        allow create: if isMember(cid)
+          && request.resource.data.uid == me()
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 2000;
+        allow delete: if isGM(cid);
+      }
+
+      match /whispers/{player}/msgs/{id} {
+        allow read: if isMember(cid) && (me() == player || isGM(cid));
+        allow create: if isMember(cid) && (me() == player || isGM(cid))
+          && request.resource.data.uid == me()
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.text is string
+          && request.resource.data.text.size() <= 2000;
+        allow delete: if isGM(cid);
+      }
+
+      match /items/{id} {
+        allow read, write: if isGM(cid);
+      }
+
+      match /maps/{id} {
+        allow read, write: if isGM(cid);
+      }
+
+      match /pings/{uid} {
+        allow read: if isMember(cid);
+        allow write: if isMember(cid) && me() == uid;
       }
     }
   }

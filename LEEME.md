@@ -1,7 +1,8 @@
 # Roly
 
-La mesa compartida de la partida: fichas con imagen, dados en tiempo real, personajes, regiones
-y modo combate. Todo lo que uno cambia lo ven los demás al instante.
+La mesa compartida de la partida: un tablero con fichas que se mueven, dados 3D que ven todos,
+hojas de personaje con imagen e inventario, personajes, regiones y modo combate. Todo lo que uno
+cambia lo ven los demás al instante.
 
 **👉 Abrir la web: <https://alfiedpg.github.io/Roly/>**
 
@@ -12,14 +13,24 @@ y modo combate. Todo lo que uno cambia lo ven los demás al instante.
 
 ## Qué hay
 
-| Sección | Qué hace |
+| Parte | Qué hace |
 | --- | --- |
-| **Fichas** | Cada uno crea las suyas: imagen, concepto, estadísticas, estadísticas propias y secciones de texto. Pulsar una estadística tira los dados. Se puede marcar como privada (solo la ven el dueño y el máster). En la ficha de los demás, cada uno tiene un cuaderno privado para apuntar lo que descubre. |
-| **Personajes** | PNJs: imagen, resumen, región, etiquetas y lo que sabe el grupo. Cualquiera añade y corrige. El máster puede ocultar alguno hasta que aparezca y tiene sus propias notas secretas. |
-| **Regiones** | Igual que Personajes, y cada región lista los PNJs que viven en ella. |
-| **Combate** | El máster añade participantes, apunta la iniciativa y la vida, y pasa turnos. Los jugadores ven el orden en tiempo real y un aviso cuando les toca. |
-| **Dados** | Panel siempre visible. `2d6+3`, `4d6kh3` (los 3 más altos), `2d20kl1` (el más bajo), `d%`. Tiradas ocultas que solo ven quien tira y el máster. |
-| **Ajustes** (máster) | Código de invitación, miembros, nombre, qué estadísticas y secciones tienen las fichas, y la fórmula de tirada de las estadísticas. |
+| **Tablero** | La pantalla principal. Fondo liso de un color neutro, una imagen propia o un mapa, y cuadrícula. El máster pone fichas (personajes, enemigos preparados, PNJs o sueltas), imágenes y lo que quiera enseñar a todos. Cada jugador mueve la ficha de su personaje. Doble clic para señalar un punto. |
+| **Creador de mapas** (máster) | En «Fondo → Nuevo mapa» se pinta sobre la cuadrícula con casillas de estilo videojuego: suelos (losas, adoquines, madera, hierba, sendero, arena, nieve, agua, lava, abismo), muros (piedra, madera, seto), naturaleza (árbol, pino, arbusto, flores, roca, tronco) y objetos (puerta, cofre, barril, mesa, escaleras en los dos sentidos, antorcha, huesos). Pincel 1×1 o 3×3, rellenar, goma y deshacer (Ctrl+Z). Las puertas se ponen de lado solas si los muros están arriba y abajo. Los mapas se guardan con nombre en la biblioteca y los jugadores no ven nada hasta que el máster pulsa «Poner en el tablero». |
+| **Personajes** | Sus hojas se abren en un panel a la izquierda que aparta el tablero sin taparlo. Vida, dinero, estadísticas (pulsar una tira los dados), inventario con iconos y cantidades, y secciones de texto. Cada parte (nombre, raza, concepto, estadísticas, inventario, personalidad, fun facts) tiene un ojo para enseñarla o no a los demás; al principio no se ve nada y el nombre sale como «???». Cada personaje elige su color y tiene raza y lugar de origen (se sugieren las regiones de la partida). En las hojas de los demás, cada uno tiene notas que solo ve él. |
+| **Creador de personajes** | Todo en una sola pantalla: imagen recortable, estadísticas, vida, dinero, personalidad, fun facts e inventario. Con las reglas de combate activas cuenta los 50 puntos, marca la estadística principal (hasta 15) y calcula la vida (200 + Constitución × 10). |
+| **Mis personajes** | En la pantalla de inicio cada uno prepara sus personajes, fuera de cualquier partida. Al crear un personaje en una partida se puede empezar de cero o traer uno de ahí (se lleva una copia). Desde la hoja, «Guardar copia» hace lo contrario. |
+| **Objetos** (máster) | Armas, armaduras y otros objetos con efectos a favor o en contra (+2 Fuerza, −1 Agilidad, +20 vida máxima, +3 al atacar…) y usos (o infinitos). El máster los prepara en «Objetos» y se los da a quien quiera; también puede editar los del inventario de cualquiera (⚙). Los efectos solo cuentan con el objeto equipado y con usos: el arma gasta un uso al atacar, la armadura al defender y los demás con «Usar». |
+| **Enemigos** (máster) | Enemigos preparados con foto, vida, bono y notas. Se ponen en el tablero con un clic y salen numerados (Goblin, Goblin 2…). |
+| **PNJ y Regiones** | Solo el máster añade y edita. Lo nuevo empieza oculto y se revela solo al ponerlo en el tablero o al mostrarlo a todos (o con el botón «Revelar»). El máster tiene notas secretas; los jugadores apuntan lo suyo en notas privadas. |
+| **Lo secreto** | Los jugadores no ven la vida, las defensas ni los bufos de PNJ y enemigos, salvo que el máster marque «Los jugadores ven su vida». Las tiradas de los enemigos en combate son ocultas por defecto. |
+| **Combate** | El máster lo activa desde el tablero y elige participantes. El orden sale de la Agilidad, con los enemigos primero, y el máster puede cambiarlo cuando quiera arrastrando las tarjetas. En su turno cada jugador elige la acción de su personaje (Atacar, Defender, Curar o Bufar) y tira él (con ✎ puede escribir una tirada a mano); el máster tira por enemigos y PNJ, y por un jugador solo si pulsa «Tirar yo por él»; el máster pulsa **Aplicar** o **Descartar**. El máster puede ajustar cada resultado (±) antes de aplicarlo y cambiar a mano la vida, la defensa, el bufo y el equipo de cualquiera (✎). El turno solo pasa con **Siguiente**, y **Atrás** deshace lo que se aplicó en ese turno. Cada uno va en un equipo (por defecto, jugadores contra enemigos) y el combate acaba solo cuando cae un equipo entero. Pifia (1 natural) quita 20 de vida a quien tira; crítico (20 natural) es 20 + 2 × la estadística. |
+| **Estados** | Envenenado, sangrando, ardiendo (quitan vida al empezar el turno), aturdido, paralizado, dormido (pierde el turno), derribado, cegado, asustado, hechizado, invisible, bendecido, maldito… Cada uno con duración en rondas o sin fin. Los pone el máster desde la ficha del tablero, el ✎ del combate o la hoja. |
+| **A 0 de vida** | El personaje cae inconsciente. En su turno tira salvación de muerte (d20: 10 o más es éxito; 3 éxitos, se estabiliza; 3 fallos, muere; 20 natural, se levanta con 1 de vida; 1 natural cuenta como dos fallos). Recibir daño en el suelo es un fallo (dos si es crítico). Un aliado puede usar su turno para «Estabilizar» (tirada de curación de 10 o más) y cualquier curación lo levanta. Se puede apagar en Ajustes. |
+| **Sesiones** (máster) | Botón «Sesión N» en la barra del tablero: al terminarla se limpia lo que se elija (fichas, imágenes, registro de dados, chat, combate, fondo y mapa) y empieza la siguiente. |
+| **Chat** | Panel a la derecha, que se puede plegar. Pestaña «General» con los mensajes y las tiradas de todos, y un privado con el máster (el máster ve uno por jugador). Avisa de lo que no has leído. |
+| **Dados** | Barra abajo en el centro, con dados 3D animados. `2d6+3`, `4d6kh3` (los 3 más altos), `2d20kl1` (el más bajo), `d%`. El resultado lo decide un sorteo justo antes de lanzar; la animación solo lo enseña. Tiradas ocultas que solo ven quien tira y el máster. |
+| **Ajustes** (máster) | Código de invitación, miembros, moneda, estadísticas (con lo que significa cada una), secciones, fórmulas de tirada y reglas de combate (puntos a repartir, máximos, vida, qué estadística sirve para cada acción). |
 
 Todo es configurable por partida: se pueden crear varias, con distinto máster, número de
 jugadores, estadísticas y secciones.
@@ -79,6 +90,10 @@ npm run dev
 
 Y abre <http://localhost:5173>. Usa la misma base de datos que la web publicada.
 
+Para ver el diseño sin Firebase hay una demo con datos inventados:
+<http://localhost:5173/demo.html> (vista del máster) o `demo.html?jugador` (vista de jugador).
+Los cambios no se guardan.
+
 ## Cómo se usa
 
 1. El máster entra, crea la partida y en **Ajustes** copia el código de invitación.
@@ -94,10 +109,24 @@ src/
   App.tsx                 inicio de sesión y rutas
   lib/
     data.ts               todas las lecturas y escrituras en Firestore
+    campaign.tsx          el estado de la partida y las acciones
     dice.ts               el lanzador de dados
+    rules.ts              las reglas de combate (vida, puntos, tiradas de acción)
+    library.ts            «Mis personajes»
+    conditions.ts         estados (envenenado, aturdido…) y salvaciones de muerte
+    items.ts              efectos y usos de armas, armaduras y objetos
+    tiles.ts              casillas del creador de mapas (dibujadas con código)
+    itemIcons.ts          iconos del inventario (se genera con herramientas/iconos.mjs)
     types.ts              la forma de cada dato
-  pages/                  Inicio, Fichas, Personajes/Regiones (Compendium), Combate, Ajustes
-  components/DicePanel.tsx  el panel de dados
+  pages/                  Inicio, la mesa (CampaignLayout), Personajes/Regiones, Enemigos, Ajustes
+  components/             tablero, hojas, creador, dados, combate…
   styles.css              todo el estilo
+public/dados              texturas de los dados
 firestore.rules           quién puede leer y escribir qué (paso 4)
 ```
+
+## Créditos
+
+- Iconos del inventario: [game-icons.net](https://game-icons.net), licencia CC BY 3.0.
+- Letras Nunito y Baloo 2: licencia SIL OFL (en `src/fuentes`).
+- Dados 3D: [@3d-dice/dice-box-threejs](https://github.com/3d-dice/dice-box-threejs), MIT.

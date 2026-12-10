@@ -5,9 +5,11 @@ import { saveProfileName } from './lib/data'
 import { isConfigured } from './lib/firebase'
 import { Home } from './pages/Home'
 import { CampaignLayout } from './pages/CampaignLayout'
-import { CharacterList, CharacterSheet } from './pages/Characters'
 import { EntryDetail, EntryList } from './pages/Compendium'
-import { CombatPage } from './pages/Combat'
+import { CharacterList } from './pages/Characters'
+import { FoeList } from './pages/Foes'
+import { ItemList } from './pages/Items'
+import { SheetPage } from './components/SheetPage'
 import { SettingsPage } from './pages/Settings'
 
 export default function App() {
@@ -29,14 +31,15 @@ function Gate() {
       <Routes>
         <Route path="/" element={<Home />} />
         <Route path="/p/:cid" element={<CampaignLayout />}>
-          <Route index element={<Navigate to="fichas" replace />} />
-          <Route path="fichas" element={<CharacterList />} />
-          <Route path="fichas/:id" element={<CharacterSheet />} />
-          <Route path="personajes" element={<EntryList kind="npc" />} />
-          <Route path="personajes/:id" element={<EntryDetail kind="npc" />} />
+          <Route index element={null} />
+          <Route path="personajes" element={<CharacterList />} />
+          <Route path="personajes/:id" element={<SheetPage />} />
+          <Route path="pnj" element={<EntryList kind="npc" />} />
+          <Route path="pnj/:id" element={<EntryDetail kind="npc" />} />
+          <Route path="enemigos" element={<FoeList />} />
+          <Route path="objetos" element={<ItemList />} />
           <Route path="regiones" element={<EntryList kind="region" />} />
           <Route path="regiones/:id" element={<EntryDetail kind="region" />} />
-          <Route path="combate" element={<CombatPage />} />
           <Route path="ajustes" element={<SettingsPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
