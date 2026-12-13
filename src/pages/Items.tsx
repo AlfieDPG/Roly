@@ -42,7 +42,7 @@ export function ItemList() {
         <div className="item-list">
           {items.map((it) => (
             <div key={it.id} className="card item-card">
-              <ItemIconView id={it.icon} size={44} />
+              <ItemIconView id={it.icon} image={it.image} size={44} />
               <div className="item-text">
                 <h3>
                   {it.name}
@@ -133,7 +133,7 @@ export function GiveItemModal({ character, onClose }: { character: Character; on
                   onClose()
                 }}
               >
-                <ItemIconView id={it.icon} size={36} />
+                <ItemIconView id={it.icon} image={it.image} size={36} />
                 <div className="pc-card-text">
                   <h3>{it.name}</h3>
                   <ItemSummary item={it} />

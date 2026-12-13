@@ -7,9 +7,9 @@ import {
   normalizeSheet,
   type CampaignState,
 } from './campaign'
-import { campaignRef, chatQuery, entriesQuery, firestoreActions, rollsQuery, secretRollsQuery, sub, subDoc, whisperQuery } from './data'
+import { boardImagesQuery, campaignRef, chatQuery, entriesQuery, firestoreActions, rollsQuery, secretRollsQuery, sub, subDoc, whisperQuery } from './data'
 import { useDoc, useQuery } from './hooks'
-import type { BoardImage, BoardState, Campaign, Character, ChatMessage, Combat, Entry, Foe, Item, Ping, Roll, SavedMap, Sheet, TileMap, Token } from './types'
+import type { BoardImage, BoardState, Campaign, Character, ChatMessage, Combat, Entry, Foe, Item, Picture, Ping, Roll, SavedMap, Sheet, TileMap, Token } from './types'
 
 type Result = { state: CampaignState | null; loading: boolean; error: string | null; campaign: Campaign | null }
 
@@ -28,13 +28,15 @@ export function useCampaignData(cid: string, uid: string, name: string): Result 
   const secrets = useQuery<{ text: string }>(member && isGM ? sub(cid, 'secrets') : null, `secrets:${k}`)
   const foes = useQuery<Foe>(member && isGM ? sub(cid, 'foes') : null, `foes:${k}`)
   const items = useQuery<Item>(member && isGM ? sub(cid, 'items') : null, `items:${k}`)
+  const pictures = useQuery<Picture>(member && isGM ? sub(cid, 'pictures') : null, `pictures:${k}`)
   const notes = useDoc<{ n?: Record<string, string> }>(on(subDoc(cid, 'notes', uid)), `notes:${k}:${uid}`)
   const board = useDoc<BoardState>(on(subDoc(cid, 'board', 'state')), `board:${k}`)
   const custom = useDoc<{ src: string }>(on(subDoc(cid, 'board', 'custom')), `custom:${k}`)
+  const spot = useDoc<{ src: string; name: string }>(on(subDoc(cid, 'board', 'spot')), `spot:${k}`)
   const mapDoc = useDoc<TileMap>(on(subDoc(cid, 'board', 'map')), `map:${k}`)
   const maps = useQuery<SavedMap>(member && isGM ? sub(cid, 'maps') : null, `maps:${k}`)
   const tokens = useQuery<Token>(on(sub(cid, 'tokens')), `tokens:${k}`)
-  const images = useQuery<BoardImage>(on(sub(cid, 'boardImages')), `images:${k}`)
+  const images = useQuery<BoardImage>(on(boardImagesQuery(cid, isGM)), `images:${k}`)
   const pings = useQuery<Ping>(on(sub(cid, 'pings')), `pings:${k}`)
   const combat = useDoc<Combat>(on(subDoc(cid, 'combat', 'current')), `combat:${k}`)
   const pub = useQuery<Roll>(on(rollsQuery(cid)), `rolls:${k}`)
@@ -73,6 +75,8 @@ export function useCampaignData(cid: string, uid: string, name: string): Result 
       entries: entries.data,
       foes: [...foes.data].sort((a, b) => a.name.localeCompare(b.name, 'es')),
       items: [...items.data].sort((a, b) => a.name.localeCompare(b.name, 'es')),
+      pictures: [...pictures.data].sort((a, b) => a.name.localeCompare(b.name, 'es')),
+      spotPicture: spot.data?.src ? { src: spot.data.src, name: spot.data.name ?? '' } : null,
       board: { ...DEFAULT_BOARD, ...(board.data ?? {}) },
       customBackground: custom.data?.src ?? '',
       tileMap: mapDoc.data?.ground ? { w: mapDoc.data.w, h: mapDoc.data.h, ground: mapDoc.data.ground, deco: mapDoc.data.deco, sourceId: mapDoc.data.sourceId, name: mapDoc.data.name } : null,
@@ -89,7 +93,7 @@ export function useCampaignData(cid: string, uid: string, name: string): Result 
       secrets: Object.fromEntries(secrets.data.map((s) => [s.id, s.text])),
       act,
     }
-  }, [campaign, member, uid, name, isGM, characters, sheets, entries.data, board.data, custom.data, tokens.data, images.data, pings.data, combat.data, rolls, pub.loading, sec.loading, notes.data, secrets.data, foes.data, items.data, act, chat.data, whispers, mapDoc.data, maps.data])
+  }, [campaign, member, uid, name, isGM, characters, sheets, entries.data, board.data, custom.data, tokens.data, images.data, pings.data, combat.data, rolls, pub.loading, sec.loading, notes.data, secrets.data, foes.data, items.data, pictures.data, spot.data, act, chat.data, whispers, mapDoc.data, maps.data])
 
   return { state, loading: camp.loading, error: camp.error, campaign }
 }

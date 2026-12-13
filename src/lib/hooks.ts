@@ -2,43 +2,46 @@ import { onSnapshot, type DocumentReference, type Query } from 'firebase/firesto
 import { useEffect, useRef, useState } from 'react'
 
 type State<T> = { data: T; loading: boolean; error: string | null }
+/** Lo cargado y para qué `key`: si la key ha cambiado, lo que hay es de la consulta anterior. */
+type Stored<T> = State<T> & { key: string | null }
 
 /** Escucha un documento en tiempo real. `key` debe cambiar cuando cambia la referencia. */
 export function useDoc<T>(ref: DocumentReference | null, key: string): State<(T & { id: string }) | null> {
-  const [state, setState] = useState<State<(T & { id: string }) | null>>({ data: null, loading: true, error: null })
+  const [state, setState] = useState<Stored<(T & { id: string }) | null>>({ key: null, data: null, loading: true, error: null })
   useEffect(() => {
     if (!ref) {
-      setState({ data: null, loading: false, error: null })
+      setState({ key, data: null, loading: false, error: null })
       return
     }
     setState((s) => ({ ...s, loading: true }))
     return onSnapshot(
       ref,
-      (snap) => setState({ data: snap.exists() ? ({ id: snap.id, ...snap.data() } as T & { id: string }) : null, loading: false, error: null }),
-      (err) => setState({ data: null, loading: false, error: err.code }),
+      (snap) => setState({ key, data: snap.exists() ? ({ id: snap.id, ...snap.data() } as T & { id: string }) : null, loading: false, error: null }),
+      (err) => setState({ key, data: null, loading: false, error: err.code }),
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
-  return state
+  // Justo al cambiar la key (antes de que llegue nada nuevo) se sigue cargando.
+  return { data: state.data, error: state.error, loading: state.loading || state.key !== key }
 }
 
 /** Escucha una consulta en tiempo real. `key` debe cambiar cuando cambia la consulta. */
 export function useQuery<T>(q: Query | null, key: string): State<(T & { id: string })[]> {
-  const [state, setState] = useState<State<(T & { id: string })[]>>({ data: [], loading: true, error: null })
+  const [state, setState] = useState<Stored<(T & { id: string })[]>>({ key: null, data: [], loading: true, error: null })
   useEffect(() => {
     if (!q) {
-      setState({ data: [], loading: false, error: null })
+      setState({ key, data: [], loading: false, error: null })
       return
     }
     setState((s) => ({ ...s, loading: true }))
     return onSnapshot(
       q,
-      (snap) => setState({ data: snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T & { id: string }), loading: false, error: null }),
-      (err) => setState({ data: [], loading: false, error: err.code }),
+      (snap) => setState({ key, data: snap.docs.map((d) => ({ id: d.id, ...d.data() }) as T & { id: string }), loading: false, error: null }),
+      (err) => setState({ key, data: [], loading: false, error: err.code }),
     )
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
-  return state
+  return { data: state.data, error: state.error, loading: state.loading || state.key !== key }
 }
 
 /** Devuelve una función que llama a `fn` cuando el usuario lleva `ms` sin cambiar nada. */

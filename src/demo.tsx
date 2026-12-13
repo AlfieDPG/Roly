@@ -8,12 +8,13 @@ import './styles.css'
 import { DEFAULT_BOARD, EMPTY_COMBAT, type Actions, type CampaignState } from './lib/campaign'
 import { rollExpression } from './lib/dice'
 import { newId } from './lib/ids'
-import type { BoardImage, BoardState, Campaign, Character, ChatMessage, Combat, Item, Entry, Ping, Roll, SavedMap, Sheet, TileMap, Token, Foe } from './lib/types'
+import type { BoardImage, BoardState, Campaign, Character, ChatMessage, Combat, Item, Entry, Picture, Ping, Roll, SavedMap, Sheet, TileMap, Token, Foe } from './lib/types'
 import { Table } from './pages/CampaignLayout'
 import { EntryDetail, EntryList } from './pages/Compendium'
 import { CharacterList } from './pages/Characters'
 import { FoeList } from './pages/Foes'
 import { ItemList } from './pages/Items'
+import { PictureList } from './pages/Pictures'
 import { SheetPage } from './components/SheetPage'
 import { SettingsPage } from './pages/Settings'
 
@@ -83,6 +84,8 @@ function Demo() {
     { id: 'i-espada', name: 'Espada rúnica', qty: 1, icon: 'broadsword', note: 'Brilla cerca de orcos.', kind: 'arma', effects: [{ stat: 'atk', value: 5 }, { stat: S('Fuerza física'), value: 1 }], uses: null },
     { id: 'i-escudo', name: 'Escudo de roble', qty: 1, icon: '', note: '', kind: 'armadura', effects: [{ stat: 'def', value: 4 }, { stat: S('Agilidad'), value: -1 }], uses: 5 },
   ])
+  const [pictures, setPictures] = useState<Picture[]>([])
+  const [spotPicture, setSpotPicture] = useState<{ src: string; name: string } | null>(null)
   const [board, setBoard] = useState<BoardState>({ ...DEFAULT_BOARD })
   const [custom, setCustom] = useState('')
   const [tileMap, setTileMap] = useState<TileMap | null>(null)
@@ -107,7 +110,7 @@ function Demo() {
         try {
           const r = o.preset ?? rollExpression(o.expr)
           const who = campaign0.members[ME].name
-          setRolls((l) => [{ id: newId(), uid: ME, who, character: o.character ?? '', characterId: o.characterId, label: o.label ?? '', expr: r.expr, parts: r.parts, total: r.total, secret: Boolean(o.secret), createdAt: stamp(), action: o.action }, ...l])
+          setRolls((l) => [{ id: o.id ?? newId(), uid: ME, who, character: o.character ?? '', characterId: o.characterId, label: o.label ?? '', expr: r.expr, parts: r.parts, total: r.total, secret: Boolean(o.secret), createdAt: stamp(), action: o.action }, ...l])
           return null
         } catch (e) {
           return (e as Error).message
@@ -162,11 +165,21 @@ function Demo() {
       removeToken: async (id) => setTokens((l) => l.filter((t) => t.id !== id)),
       async addImage(i) {
         const id = newId()
-        setImages((l) => [...l, { ...i, id }])
+        setImages((l) => [...l, { ...i, hidden: i.hidden ?? false, id }])
         return id
       },
       patchImage: async (id, p) => setImages((l) => l.map((i) => (i.id === id ? { ...i, ...p } : i))),
       removeImage: async (id) => setImages((l) => l.filter((i) => i.id !== id)),
+      async savePicture(id, p) {
+        const pid = id ?? newId()
+        setPictures((l) => [...l.filter((x) => x.id !== pid), { ...p, id: pid }])
+        return pid
+      },
+      deletePicture: async (id) => setPictures((l) => l.filter((x) => x.id !== id)),
+      async showPicture(p) {
+        setSpotPicture({ src: p.src, name: p.name })
+        setBoard((b) => ({ ...b, spotlight: { kind: 'picture', id: p.id, at: Date.now() } }))
+      },
       ping: async (x, y) => setPings((l) => [...l.filter((p) => p.id !== ME), { id: ME, x, y, name: campaign0.members[ME].name, color: '#d4a24c', at: stamp() }]),
       saveCombat: async (c) => setCombat(c),
       async endSession(o) {
@@ -215,12 +228,14 @@ function Demo() {
     entries: ME === GM ? entries : entries.filter((e) => e.revealed),
     foes: ME === GM ? [...foes].sort((a, b) => a.name.localeCompare(b.name)) : [],
     items: ME === GM ? [...items].sort((a, b) => a.name.localeCompare(b.name)) : [],
+    pictures: ME === GM ? [...pictures].sort((a, b) => a.name.localeCompare(b.name)) : [],
+    spotPicture,
     board,
     customBackground: custom,
     tileMap,
     maps: ME === GM ? [...maps].sort((a, b) => a.name.localeCompare(b.name)) : [],
     tokens,
-    images,
+    images: ME === GM ? images : images.filter((i) => i.hidden === false),
     pings,
     combat,
     rolls,
@@ -246,6 +261,7 @@ createRoot(document.getElementById('root')!).render(
           <Route path="pnj/:id" element={<EntryDetail kind="npc" />} />
           <Route path="enemigos" element={<FoeList />} />
           <Route path="objetos" element={<ItemList />} />
+          <Route path="imagenes" element={<PictureList />} />
           <Route path="regiones" element={<EntryList kind="region" />} />
           <Route path="regiones/:id" element={<EntryDetail kind="region" />} />
           <Route path="ajustes" element={<SettingsPage />} />

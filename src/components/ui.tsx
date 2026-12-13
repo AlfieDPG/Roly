@@ -53,8 +53,9 @@ export function Icon({ name, size }: { name: UiIconName; size?: number | string 
   return <svg className="ui-icon" viewBox="0 0 512 512" width={size} height={size} aria-hidden dangerouslySetInnerHTML={{ __html: UI_ICONS[name] }} />
 }
 
-/** Icono de objeto de game-icons.net. */
-export function ItemIconView({ id, size = 28 }: { id: string; size?: number }) {
+/** Icono de objeto de game-icons.net, o la imagen propia del objeto si la tiene. */
+export function ItemIconView({ id, image, size = 28 }: { id: string; image?: string; size?: number }) {
+  if (image) return <img className="item-icon item-img" src={image} alt="" width={size} height={size} draggable={false} />
   const icon = ICON_BY_ID[id]
   if (!icon) return <span className="item-icon empty" style={{ width: size, height: size }} />
   return (

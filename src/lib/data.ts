@@ -36,6 +36,8 @@ export const secretRollsQuery = (cid: string, uid: string, isGM: boolean) =>
 export const chatQuery = (cid: string) => query(sub(cid, 'chat'), orderBy('createdAt', 'desc'), limit(100))
 export const whisperCol = (cid: string, player: string) => collection(db, 'campaigns', cid, 'whispers', player, 'msgs')
 export const whisperQuery = (cid: string, player: string) => query(whisperCol(cid, player), orderBy('createdAt', 'desc'), limit(100))
+/** Las imágenes del tablero: el máster, todas; los jugadores, solo las que no estén ocultas. */
+export const boardImagesQuery = (cid: string, isGM: boolean) => (isGM ? query(sub(cid, 'boardImages')) : query(sub(cid, 'boardImages'), where('hidden', '==', false)))
 export const entriesQuery = (cid: string, isGM: boolean) =>
   isGM ? query(sub(cid, 'entries')) : query(sub(cid, 'entries'), where('revealed', '==', true))
 
@@ -119,7 +121,8 @@ export function firestoreActions(cid: string, uid: string, name: string, inviteC
     async roll(opts) {
       try {
         const result = opts.preset ?? rollExpression(opts.expr)
-        await addDoc(sub(cid, opts.secret ? 'secretRolls' : 'rolls'), {
+        const col = sub(cid, opts.secret ? 'secretRolls' : 'rolls')
+        await setDoc(opts.id ? doc(col, opts.id) : doc(col), {
           ...(opts.action ? { action: opts.action } : {}),
           uid,
           who: name,
@@ -218,10 +221,24 @@ export function firestoreActions(cid: string, uid: string, name: string, inviteC
     addToken: async (t) => (await addDoc(sub(cid, 'tokens'), t)).id,
     patchToken: (id, patch) => updateDoc(ref('tokens', id), patch),
     removeToken: (id) => deleteDoc(ref('tokens', id)),
-    addImage: async (img) => (await addDoc(sub(cid, 'boardImages'), img)).id,
+    addImage: async (img) => (await addDoc(sub(cid, 'boardImages'), { ...img, hidden: img.hidden ?? false })).id,
     patchImage: (id, patch) => updateDoc(ref('boardImages', id), patch),
     removeImage: (id) => deleteDoc(ref('boardImages', id)),
     ping: (x, y) => setDoc(ref('pings', uid), { x, y, name, color: memberColor(uid), at: serverTimestamp() }),
+
+    async savePicture(id, picture) {
+      if (id) {
+        await setDoc(ref('pictures', id), picture)
+        return id
+      }
+      return (await addDoc(sub(cid, 'pictures'), { ...picture, createdAt: serverTimestamp() })).id
+    },
+    deletePicture: (id) => deleteDoc(ref('pictures', id)),
+    async showPicture(p) {
+      // Los jugadores no pueden leer la biblioteca: se copia la imagen a board/spot, que sí ven.
+      await setDoc(ref('board', 'spot'), { src: p.src, name: p.name })
+      await setDoc(ref('board', 'state'), { spotlight: { kind: 'picture', id: p.id, at: Date.now() } }, { merge: true })
+    },
 
     saveCombat: (combat) => setDoc(ref('combat', 'current'), combat),
 
@@ -255,6 +272,7 @@ export function firestoreActions(cid: string, uid: string, name: string, inviteC
       }
       if (opts.combat) await setDoc(ref('combat', 'current'), { active: false, round: 1, turn: 0, order: [], history: [], guards: [], buffs: {}, applied: [], turnKey: '' })
       await setDoc(ref('board', 'state'), { spotlight: null, ...(opts.background ? { background: 'neutro' } : {}) }, { merge: true })
+      await deleteDoc(ref('board', 'spot')).catch(() => {})
       if (opts.background) await deleteDoc(ref('board', 'map'))
       const snap = await getDoc(campaignRef(cid))
       const cur = (snap.data()?.session as { n: number; startedAt: number } | undefined) ?? { n: 1, startedAt: Date.now() }

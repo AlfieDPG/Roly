@@ -106,8 +106,8 @@ export function ItemFormModal({ title, item, onSave, onClose, onDelete, saveLabe
         }}
       >
         <div className="row item-form-top">
-          <button type="button" className="inv-icon-btn big" onClick={() => setPicking(true)} title="Cambiar icono">
-            <ItemIconView id={it.icon} size={52} />
+          <button type="button" className="inv-icon-btn big" onClick={() => setPicking(true)} title="Cambiar el icono o subir una imagen propia">
+            <ItemIconView id={it.icon} image={it.image} size={52} />
           </button>
           <label className="grow">
             Nombre
@@ -142,9 +142,14 @@ export function ItemFormModal({ title, item, onSave, onClose, onDelete, saveLabe
       {picking && (
         <IconPicker
           value={it.icon}
+          image={it.image}
           onClose={() => setPicking(false)}
           onPick={(icon) => {
-            setIt({ ...it, icon, ...(!it.name.trim() && icon ? { name: ICON_BY_ID[icon]?.label ?? '' } : {}) })
+            setIt({ ...it, icon, image: '', ...(!it.name.trim() && icon ? { name: ICON_BY_ID[icon]?.label ?? '' } : {}) })
+            setPicking(false)
+          }}
+          onImage={(image) => {
+            setIt({ ...it, image })
             setPicking(false)
           }}
         />

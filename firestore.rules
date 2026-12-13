@@ -22,13 +22,15 @@ rules_version = '2';
 //     secretRolls/{id}          -> tiradas ocultas. Solo quien tira y el máster.
 //     combat/current            -> el combate en curso. Lo ve el grupo; lo lleva el máster.
 //     board/state, board/custom -> fondo, cuadrícula y lo que se enseña en grande. Lo ve el grupo; lo cambia el máster.
+//     board/spot                -> copia de la imagen de la biblioteca que el máster enseña a todos en grande.
 //     tokens/{id}               -> fichas redondas del tablero. Las pone y quita el máster; cada jugador
 //                                  puede poner y mover (solo mover) la de su propio personaje.
-//     boardImages/{id}          -> imágenes que el máster pone en el tablero.
+//     boardImages/{id}          -> imágenes que el máster pone en el tablero. Las ocultas («hidden») solo las ve él.
 //     chat/{id}                 -> chat general. Todo el grupo; cada uno escribe con su nombre.
 //     whispers/{uid}/msgs/{id}  -> privado de cada jugador con el máster. Solo ese jugador y el máster.
 //     items/{id}                -> objetos preparados por el máster para entregar. Solo el máster.
 //     maps/{id}                 -> mapas dibujados guardados por el máster. Solo el máster.
+//     pictures/{id}             -> imágenes que el máster prepara antes de la partida. Solo el máster.
 //     pings/{uid}               -> la última señal (doble clic) de cada uno. Cada uno escribe la suya.
 
 service cloud.firestore {
@@ -160,7 +162,7 @@ service cloud.firestore {
       }
 
       match /boardImages/{id} {
-        allow read: if isMember(cid);
+        allow read: if isMember(cid) && (isGM(cid) || resource.data.hidden == false);
         allow write: if isGM(cid);
       }
 
@@ -203,6 +205,10 @@ service cloud.firestore {
       }
 
       match /maps/{id} {
+        allow read, write: if isGM(cid);
+      }
+
+      match /pictures/{id} {
         allow read, write: if isGM(cid);
       }
 

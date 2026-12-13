@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Link, useOutletContext } from 'react-router-dom'
 import { HpBar, Icon, Modal, Portrait } from '../components/ui'
 import { HIDDEN_NAME, characterColor, memberName, seesAll, shownName, useCampaign } from '../lib/campaign'
+import { dragToBoard } from '../lib/dnd'
 import { libraryToCampaign, useLibrary, type Draft } from '../lib/library'
 import type { TableOutlet } from './CampaignLayout'
 
@@ -24,7 +25,7 @@ export function CharacterList() {
           const name = shownName(c, uid, isGM)
           const sub = [all || c.show?.race ? c.race : '', all || c.show?.origin ? c.origin : '', all || c.show?.concept ? c.concept : ''].filter(Boolean).join(' · ')
           return (
-          <Link key={c.id} to={c.id} className="card pc-card" style={{ ['--c' as string]: characterColor(c) }}>
+          <Link key={c.id} to={c.id} className="card pc-card" style={{ ['--c' as string]: characterColor(c) }} {...dragToBoard({ kind: 'pc', id: c.id }, isGM || c.ownerId === uid)}>
             <Portrait src={c.image} name={name === HIDDEN_NAME ? '?' : name} size="md" />
             <div className="pc-card-text">
               <h3>{name}</h3>

@@ -14,7 +14,9 @@ import { CampaignContext, characterColor, foeToken, setEntryRevealed, sameData, 
 import { maxHpOf } from '../lib/items'
 import { resolveRules } from '../lib/rules'
 import { useCampaignData } from '../lib/useCampaignData'
-import type { Character, Entry, Foe } from '../lib/types'
+import type { DragThing } from '../lib/dnd'
+import { imageToDataUrl } from '../lib/image'
+import type { Character, Entry, Foe, Picture } from '../lib/types'
 import { NewCharacterChooser } from './Characters'
 
 /** Carga la partida desde Firestore y monta la mesa. */
@@ -48,16 +50,21 @@ export function Table({ state }: { state: CampaignState }) {
   )
 }
 
+/** Un punto del tablero: donde se ha soltado algo (sin él, el centro de lo que se ve). */
+type Point = { x: number; y: number }
+
 /** Lo que las secciones del panel lateral necesitan de la mesa. */
 export interface TableOutlet {
   /** Abre el editor: el id del personaje, o «nuevo». */
   editCharacter: (id: string) => void
   /** Abre la ventana de «nuevo personaje» (de cero o de tu biblioteca). */
   newCharacter: () => void
-  place: (c: Character) => void
-  placeFoe: (f: Foe) => void
+  place: (c: Character, at?: Point) => void
+  placeFoe: (f: Foe, at?: Point) => void
   /** Pone un PNJ en el tablero. Al aparecer, los jugadores ya pueden verlo en el compendio. */
-  placeEntry: (e: Entry) => void
+  placeEntry: (e: Entry, at?: Point) => void
+  /** Pone en el tablero una copia de una imagen de la biblioteca del máster. */
+  placePicture: (p: Picture, at?: Point) => void
 }
 
 /**
@@ -97,7 +104,7 @@ function useCharacterSync() {
 
 function TableInner() {
   const state = useCampaign()
-  const { campaign, isGM, uid, tokens, board, rolls, rollsLoading, act } = state
+  const { campaign, isGM, uid, tokens, board, rolls, rollsLoading, characters, foes, entries, pictures, act } = state
   useCharacterSync()
   const [editor, setEditor] = useState<string | null>(null) // 'nuevo' o el id
   const [chooser, setChooser] = useState(false)
@@ -111,31 +118,91 @@ function TableInner() {
   const sub = location.pathname.slice(base.length).replace(/^\/+|\/+$/g, '')
   const section = sub.split('/')[0]
 
+  // Las imágenes del tablero de antes no tenían «hidden»: sin él, los jugadores ya no las verían.
+  useEffect(() => {
+    if (isGM) for (const img of state.images) if (img.hidden === undefined) act.patchImage(img.id, { hidden: false })
+  }, [isGM, state.images, act])
+
   // La sección de texto «Inventario» de las partidas antiguas ahora es una lista de objetos.
   useEffect(() => {
     if (isGM && campaign.sectionDefs.some((d) => d.name.trim().toLowerCase() === 'inventario'))
       act.updateCampaign({ sectionDefs: campaign.sectionDefs.filter((d) => d.name.trim().toLowerCase() !== 'inventario') })
   }, [isGM, campaign.sectionDefs, act])
 
-  function place(c: Character) {
-    const p = api.current?.center() ?? { x: 300, y: 300 }
-    act.addToken({ kind: 'pc', refId: c.id, ownerId: c.ownerId, name: c.name, image: '', color: characterColor(c), x: Math.round(p.x - 35), y: Math.round(p.y - 35), size: 1, hp: null, hpMax: null })
+  /** La esquina de una ficha de `size` casillas centrada en `at` (o en el centro de la vista), encajada en la cuadrícula. */
+  function corner(at: Point | undefined, size = 1): Point {
+    const c = at ?? api.current?.center() ?? { x: 300, y: 300 }
+    const cell = board.gridSize || 70
+    const half = (cell * size) / 2
+    const fit = (v: number) => (board.grid ? Math.round(v / cell) * cell : Math.round(v))
+    return { x: fit(c.x - half), y: fit(c.y - half) }
   }
 
-  function placeFoe(f: Foe) {
-    const p = api.current?.center() ?? { x: 300, y: 300 }
-    const half = ((board.gridSize || 70) * (f.size || 1)) / 2
-    act.addToken(foeToken(f, tokens, p.x - half, p.y - half))
+  function place(c: Character, at?: Point) {
+    const p = corner(at)
+    // Si ya está en el tablero, se mueve ahí en vez de ponerlo dos veces.
+    const existing = tokens.find((t) => t.kind === 'pc' && t.refId === c.id)
+    if (existing) {
+      if (at && (isGM || existing.ownerId === uid)) act.patchToken(existing.id, p)
+      return
+    }
+    act.addToken({ kind: 'pc', refId: c.id, ownerId: c.ownerId, name: c.name, image: '', color: characterColor(c), ...p, size: 1, hp: null, hpMax: null })
   }
 
-  function placeEntry(e: Entry) {
-    const p = api.current?.center() ?? { x: 300, y: 300 }
-    const half = (board.gridSize || 70) / 2
-    act.addToken({ kind: 'npc', refId: e.id, ownerId: '', name: e.name, image: e.image, color: '#c8553d', x: Math.round(p.x - half), y: Math.round(p.y - half), size: 1, hp: 10, hpMax: 10 })
+  function placeFoe(f: Foe, at?: Point) {
+    const p = corner(at, f.size || 1)
+    act.addToken(foeToken(f, tokens, p.x, p.y))
+  }
+
+  function placeEntry(e: Entry, at?: Point) {
+    act.addToken({ kind: 'npc', refId: e.id, ownerId: '', name: e.name, image: e.image, color: '#c8553d', ...corner(at), size: 1, hp: 10, hpMax: 10 })
     setEntryRevealed(act, e, true)
   }
 
-  const outlet: TableOutlet = { editCharacter: setEditor, newCharacter: () => setChooser(true), place, placeFoe, placeEntry }
+  function addPicture(src: string, width: number, height: number, at?: Point) {
+    const c = at ?? api.current?.center() ?? { x: 300, y: 300 }
+    const w = Math.min(520, width)
+    const h = Math.round((w * height) / width)
+    return act.addImage({ src, x: Math.round(c.x - w / 2), y: Math.round(c.y - h / 2), w, h })
+  }
+  const placePicture = (p: Picture, at?: Point) => addPicture(p.src, p.w, p.h, at)
+
+  /** Algo arrastrado desde el panel de la izquierda y soltado en el tablero. */
+  function dropThing(thing: DragThing, at: Point) {
+    if (thing.kind === 'pc') {
+      const c = characters.find((x) => x.id === thing.id)
+      if (c && (isGM || c.ownerId === uid)) place(c, at)
+      return
+    }
+    if (!isGM) return
+    if (thing.kind === 'foe') {
+      const f = foes.find((x) => x.id === thing.id)
+      if (f) placeFoe(f, at)
+    } else if (thing.kind === 'npc') {
+      const e = entries.find((x) => x.id === thing.id)
+      if (e) placeEntry(e, at)
+    } else if (thing.kind === 'picture') {
+      const p = pictures.find((x) => x.id === thing.id)
+      if (p) placePicture(p, at)
+    }
+  }
+
+  /** Imágenes soltadas desde el ordenador (solo el máster): van al tablero, una al lado de otra. */
+  async function dropFiles(files: File[], at: Point) {
+    if (!isGM) return
+    let x = at.x
+    for (const f of files.filter((f) => f.type.startsWith('image/'))) {
+      try {
+        const img = await imageToDataUrl(f, 1400)
+        await addPicture(img.src, img.width, img.height, { x, y: at.y })
+        x += Math.min(520, img.width) + 30
+      } catch (e) {
+        console.warn('No se ha podido poner la imagen', e)
+      }
+    }
+  }
+
+  const outlet: TableOutlet = { editCharacter: setEditor, newCharacter: () => setChooser(true), place, placeFoe, placeEntry, placePicture }
 
   return (
     <div className={`table ${dockOpen ? 'dock-open' : 'dock-closed'} ${isGM ? 'is-gm' : ''} ${sub ? 'side-open' : ''}`}>
@@ -155,7 +222,7 @@ function TableInner() {
       </aside>
 
       <main className={`table-main ${state.combat.active ? 'in-combat' : ''}`}>
-        <Board apiRef={api} onOpenSheet={(id) => nav(`${base}/personajes/${id}`)} onOpenEntry={(id) => nav(`${base}/pnj/${id}`)} />
+        <Board apiRef={api} onOpenSheet={(id) => nav(`${base}/personajes/${id}`)} onOpenEntry={(id) => nav(`${base}/pnj/${id}`)} onDropThing={dropThing} onDropFiles={dropFiles} />
         {isGM && <BoardToolbar api={api} />}
         <CombatBar
           onOpenToken={(tokenId) => {

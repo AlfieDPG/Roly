@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { Modal } from './ui'
 
 const VIEW = 380 // tamaño del recuadro de recorte en pantalla
-const OUT = 512 // tamaño de la imagen que se guarda
+const OUT = 512 // tamaño de la imagen que se guarda (por defecto)
 
 /**
  * Ventana para elegir qué parte de una imagen usar: se arrastra para moverla y se amplía con
  * la rueda o la barra. Devuelve un JPEG cuadrado de 512 px como data URL.
  */
-export function ImageCropper({ file, round, onDone, onCancel }: { file: File; round?: boolean; onDone: (dataUrl: string) => void; onCancel: () => void }) {
+export function ImageCropper({ file, round, out = OUT, onDone, onCancel }: { file: File; round?: boolean; out?: number; onDone: (dataUrl: string) => void; onCancel: () => void }) {
   const [img, setImg] = useState<HTMLImageElement | null>(null)
   const [error, setError] = useState('')
   const [zoom, setZoom] = useState(1)
@@ -60,12 +60,12 @@ export function ImageCropper({ file, round, onDone, onCancel }: { file: File; ro
   function done() {
     if (!img) return
     const canvas = document.createElement('canvas')
-    canvas.width = OUT
-    canvas.height = OUT
+    canvas.width = out
+    canvas.height = out
     const ctx = canvas.getContext('2d')!
     ctx.fillStyle = '#1b1714'
-    ctx.fillRect(0, 0, OUT, OUT)
-    ctx.drawImage(img, -pos.x / scale, -pos.y / scale, VIEW / scale, VIEW / scale, 0, 0, OUT, OUT)
+    ctx.fillRect(0, 0, out, out)
+    ctx.drawImage(img, -pos.x / scale, -pos.y / scale, VIEW / scale, VIEW / scale, 0, 0, out, out)
     onDone(canvas.toDataURL('image/jpeg', 0.85))
   }
 

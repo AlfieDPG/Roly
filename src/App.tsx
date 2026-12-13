@@ -9,6 +9,7 @@ import { EntryDetail, EntryList } from './pages/Compendium'
 import { CharacterList } from './pages/Characters'
 import { FoeList } from './pages/Foes'
 import { ItemList } from './pages/Items'
+import { PictureList } from './pages/Pictures'
 import { SheetPage } from './components/SheetPage'
 import { SettingsPage } from './pages/Settings'
 
@@ -38,6 +39,7 @@ function Gate() {
           <Route path="pnj/:id" element={<EntryDetail kind="npc" />} />
           <Route path="enemigos" element={<FoeList />} />
           <Route path="objetos" element={<ItemList />} />
+          <Route path="imagenes" element={<PictureList />} />
           <Route path="regiones" element={<EntryList kind="region" />} />
           <Route path="regiones/:id" element={<EntryDetail kind="region" />} />
           <Route path="ajustes" element={<SettingsPage />} />

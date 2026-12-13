@@ -91,7 +91,7 @@ const INTERFAZ = [
   'cowled', 'two-shadows', 'treasure-map', 'cog', 'rolling-dices', 'crossed-swords', 'castle', 'compass', 'quill-ink',
   'trash-can', 'eyeball', 'padlock', 'padlock-open', 'sound-on', 'sound-off', 'knapsack', 'health-normal', 'two-coins',
   'scroll-unfurled', 'exit-door', 'pin', 'forest-camp', 'wooden-sign', 'meeple', 'magnifying-glass', 'open-book',
-  'checkbox-tree', 'return-arrow', 'cancel', 'quill', 'orc-head', 'book-pile', 'sight-disabled', 'hourglass', 'paint-brush', 'talk', 'gift-of-knowledge', 'skull-crossed-bones', 'heart-beats', 'sword-brandish', 'chest-armor', 'swap-bag', 'brick-wall', 'pine-tree',
+  'checkbox-tree', 'return-arrow', 'cancel', 'quill', 'orc-head', 'book-pile', 'sight-disabled', 'hourglass', 'paint-brush', 'talk', 'gift-of-knowledge', 'skull-crossed-bones', 'heart-beats', 'sword-brandish', 'chest-armor', 'swap-bag', 'brick-wall', 'pine-tree', 'mona-lisa', 'checked-shield', 'photo-camera',
 ]
 const ui = {}
 for (const id of INTERFAZ) {

@@ -153,6 +153,8 @@ export interface Item {
   qty: number
   /** Id de ITEM_ICONS, o vacío. */
   icon: string
+  /** Imagen propia (data URL pequeña). Si la hay, se enseña en lugar del icono. */
+  image?: string
   note: string
   kind?: ItemKind
   effects?: ItemEffect[]
@@ -230,6 +232,8 @@ export interface RollAction {
   actor: string
   /** Ficha a la que va dirigida (al atacar, defender, curar o bufar). */
   target: string
+  /** Al defenderse: la tirada de ataque de la que se defiende. */
+  against?: string
   round: number
   turn: number
   /** Clave del turno en que se tiró (cambia al volver atrás: lo tirado antes deja de contar). */
@@ -256,8 +260,20 @@ export interface ChatMessage {
 // ---------- Tablero ----------
 
 export interface Spotlight {
-  kind: 'entry' | 'image' | 'character'
+  /** «picture»: una imagen de la biblioteca del máster (su copia está en board/spot). */
+  kind: 'entry' | 'image' | 'character' | 'picture'
   id: string
+  /** Cuándo se enseñó: si se vuelve a enseñar lo mismo, sale otra vez a quien lo había cerrado. */
+  at?: number
+}
+
+/** Una imagen de la biblioteca del máster, preparada antes de la partida. Solo la ve él. */
+export interface Picture {
+  id: string
+  name: string
+  src: string
+  w: number
+  h: number
 }
 
 export interface BoardState {
@@ -341,6 +357,8 @@ export interface BoardImage {
   y: number
   w: number
   h: number
+  /** Oculta a los jugadores: solo la ve el máster (más transparente), hasta que la enseñe. */
+  hidden?: boolean
 }
 
 export interface Ping {
@@ -380,6 +398,8 @@ export interface TurnSnapshot {
   cond?: Record<string, Condition[]>
   /** Tiradas contra la muerte por id de personaje. */
   death?: Record<string, DeathState | null>
+  /** Quién había gastado ya su turno defendiéndose. */
+  defended?: Combat['defended']
 }
 
 /** Lo que le pasa a alguien al empezar su turno por sus estados (veneno, aturdido…). */
@@ -400,8 +420,18 @@ export interface Combat {
   order: CombatSlot[]
   /** Una foto por turno jugado, la última es la del turno actual. */
   history?: TurnSnapshot[]
-  /** Defensas activas. Se gastan al recibir daño o al volver a tocarle a quien defiende. */
+  /** Defensas puestas a mano por el máster. Se gastan al recibir daño o al volver a tocarle a quien defiende. */
   guards?: Guard[]
+  /**
+   * Quién ha gastado el turno de una ronda en defenderse (por id de ficha): en esa ronda ya no
+   * le toca. `value` es lo último que sacó al defenderse (el escudo que ven todos).
+   */
+  defended?: Record<string, { round: number; value: number }>
+  /**
+   * Ataques ocultos del máster (los jugadores no ven su tirada) a alguien que puede defenderse:
+   * así el jugador se entera de que le atacan y puede elegir defenderse.
+   */
+  threats?: { roll: string; actor: string; target: string; turnKey: string }[]
   /** Daño extra para el próximo ataque de cada ficha (bufos). */
   buffs?: Record<string, number>
   /** Tiradas de este turno que el máster ya ha aplicado o descartado. */

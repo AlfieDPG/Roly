@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { Link, useNavigate, useOutletContext, useParams } from 'react-router-dom'
 import { Empty, Icon, ImagePicker, Modal, Portrait, PrivateNotes, TagsInput } from '../components/ui'
-import { setEntryRevealed, useCampaign } from '../lib/campaign'
+import { setEntryRevealed, showToAll, useCampaign } from '../lib/campaign'
+import { dragToBoard } from '../lib/dnd'
 import type { TableOutlet } from './CampaignLayout'
 import type { Entry, EntryKind } from '../lib/types'
 
@@ -82,7 +83,7 @@ export function EntryList({ kind }: { kind: EntryKind }) {
       ) : (
         <div className="grid">
           {shown.map((e) => (
-            <Link key={e.id} to={e.id} className={`card entry-card ${e.revealed ? '' : 'hidden-entry'}`}>
+            <Link key={e.id} to={e.id} className={`card entry-card ${e.revealed ? '' : 'hidden-entry'}`} {...dragToBoard({ kind: 'npc', id: e.id }, isGM && kind === 'npc')}>
               <Portrait src={e.image} name={e.name} />
               <div>
                 <h3>
@@ -145,7 +146,9 @@ export function EntryDetail({ kind }: { kind: EntryKind }) {
       {(
         <>
           <header className="entry-head">
-            <Portrait src={entry.image} name={entry.name} size="xl" />
+            <div {...dragToBoard({ kind: 'npc', id: entry.id }, isGM && kind === 'npc')}>
+              <Portrait src={entry.image} name={entry.name} size="xl" />
+            </div>
             <div className="entry-title">
               <h1>
                 {entry.name}
@@ -172,7 +175,7 @@ export function EntryDetail({ kind }: { kind: EntryKind }) {
                     <Icon name="quill-ink" /> Editar
                   </button>
                   {kind === 'npc' && (
-                    <button className="btn" onClick={() => placeEntry(entry)} title="Ponerlo en el centro de la vista (y revelarlo)">
+                    <button className="btn" onClick={() => placeEntry(entry)} title="Ponerlo en el centro de la vista y revelarlo (o arrastra su retrato al tablero)">
                       <Icon name="meeple" /> Al tablero{tokens.some((t) => t.refId === entry.id) ? ' (otra vez)' : ''}
                     </button>
                   )}
@@ -181,7 +184,7 @@ export function EntryDetail({ kind }: { kind: EntryKind }) {
                     onClick={async () => {
                       // Para enseñarlo a todos, los jugadores tienen que poder leerlo.
                       if (!shownToAll) await setEntryRevealed(act, entry, true)
-                      await act.updateBoard({ spotlight: shownToAll ? null : { kind: 'entry', id: entry.id } })
+                      await showToAll(act, shownToAll ? null : { kind: 'entry', id: entry.id })
                     }}
                   >
                     {shownToAll ? 'Dejar de mostrar' : 'Mostrar a todos'}

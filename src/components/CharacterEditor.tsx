@@ -312,8 +312,8 @@ export function CharacterEditor({ id, onClose, onSaved }: { id: string | null; o
             <ul className="inv-edit">
               {s.inventory.map((it) => (
                 <li key={it.id}>
-                  <button type="button" className="inv-icon-btn" onClick={() => setIconFor(it.id)} title="Cambiar icono">
-                    <ItemIconView id={it.icon} size={30} />
+                  <button type="button" className="inv-icon-btn" onClick={() => setIconFor(it.id)} title="Cambiar el icono o subir una imagen propia">
+                    <ItemIconView id={it.icon} image={it.image} size={30} />
                   </button>
                   <span className="inv-edit-name">
                     <input value={it.name} placeholder="Objeto" onChange={(e) => setItem(it.id, { name: e.target.value })} />
@@ -358,11 +358,16 @@ export function CharacterEditor({ id, onClose, onSaved }: { id: string | null; o
       {iconFor && (
         <IconPicker
           value={s.inventory.find((i) => i.id === iconFor)?.icon ?? ''}
+          image={s.inventory.find((i) => i.id === iconFor)?.image}
           onClose={() => setIconFor(null)}
           onPick={(icon) => {
             const it = s.inventory.find((i) => i.id === iconFor)
             // Si el objeto aún no tiene nombre, se le pone el del icono.
-            setItem(iconFor, { icon, ...(it && !it.name.trim() && icon ? { name: iconLabel(icon) } : {}) })
+            setItem(iconFor, { icon, image: '', ...(it && !it.name.trim() && icon ? { name: iconLabel(icon) } : {}) })
+            setIconFor(null)
+          }}
+          onImage={(image) => {
+            setItem(iconFor, { image })
             setIconFor(null)
           }}
         />

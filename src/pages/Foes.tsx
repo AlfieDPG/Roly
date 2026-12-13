@@ -3,6 +3,7 @@ import { Navigate, useOutletContext } from 'react-router-dom'
 import { ColorChoice, Empty, Icon, ImagePicker, Modal, NumInput, Portrait } from '../components/ui'
 import { TOKEN_COLORS } from '../lib/boards'
 import { useCampaign } from '../lib/campaign'
+import { dragToBoard } from '../lib/dnd'
 import type { Foe } from '../lib/types'
 import type { TableOutlet } from './CampaignLayout'
 
@@ -27,7 +28,7 @@ export function FoeList() {
           + Nuevo enemigo
         </button>
       </header>
-      <p className="hint">Solo los ves tú. Prepáralos antes de la partida y ponlos en el tablero cuando aparezcan: salen con su foto y su vida.</p>
+      <p className="hint">Solo los ves tú. Prepáralos antes de la partida y, cuando aparezcan, <strong>arrástralos al tablero</strong> justo donde quieras: salen con su foto y su vida.</p>
       {foes.length === 0 ? (
         <Empty>Aún no has preparado ningún enemigo.</Empty>
       ) : (
@@ -35,7 +36,7 @@ export function FoeList() {
           {foes.map((f) => {
             const onBoard = tokens.filter((t) => t.refId === f.id).length
             return (
-              <div key={f.id} className="card foe-card" style={{ ['--c' as string]: f.color }}>
+              <div key={f.id} className="card foe-card" style={{ ['--c' as string]: f.color }} {...dragToBoard({ kind: 'foe', id: f.id })}>
                 <Portrait src={f.image} name={f.name} size="md" round />
                 <div className="foe-text">
                   <h3>{f.name}</h3>
@@ -49,7 +50,7 @@ export function FoeList() {
                   {f.note && <p className="hint foe-note">{f.note}</p>}
                 </div>
                 <div className="foe-buttons">
-                  <button className="btn small primary" onClick={() => placeFoe(f)} title="Ponerlo en el centro de la vista">
+                  <button className="btn small primary" onClick={() => placeFoe(f)} title="Ponerlo en el centro de la vista (o arrastra la tarjeta al tablero)">
                     <Icon name="meeple" /> Al tablero{onBoard ? ` (${onBoard})` : ''}
                   </button>
                   <button className="btn small ghost" onClick={() => setEditing(f)}>

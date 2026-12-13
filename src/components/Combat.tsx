@@ -3,7 +3,7 @@ import { EMPTY_COMBAT, canSeeHp, memberName, tokenHp, tokenImage, tokenLook, use
 import { rollExpression } from '../lib/dice'
 import { actionRoll, customActionRoll, resolveRules } from '../lib/rules'
 import { applyDeathSave, conditionTitle, hitWhileDown, isDying, saveTokenConditions, startOfTurn, tokenConditions } from '../lib/conditions'
-import type { ActionKind, Combat, CombatSlot, Condition, DeathState, Guard, Roll, Rules, Token, TurnSnapshot } from '../lib/types'
+import type { ActionKind, Combat, CombatSlot, Condition, DeathState, Guard, Roll, RollAction, Rules, Token, TurnSnapshot } from '../lib/types'
 import { newId } from '../lib/ids'
 import { ConditionEditor } from './Conditions'
 import { effectiveStat, isActive, itemBonus, spendUse, usesLeft } from '../lib/items'
@@ -13,8 +13,14 @@ import { HpBar, Icon, Modal, NumInput, Portrait } from './ui'
  * Cómo funciona el combate
  * · El máster lo prepara: quién entra, en qué equipo y en qué orden (por Agilidad, los enemigos primero).
  * · El turno solo pasa cuando el máster pulsa «Siguiente».
- * · Quien tiene el turno elige UNA acción (atacar, defender, curar o bufar) y tira 1d20 + su estadística.
+ * · Quien tiene el turno elige UNA acción (atacar, curar o bufar) y tira 1d20 + su estadística.
  *   Un 20 natural es crítico (20 + el doble de la estadística); un 1, pifia (pierde vida).
+ * · Defenderse no es una acción del turno: es una reacción. Al que atacan puede defenderse
+ *   (1d20 + su estadística de defensa, que se resta al daño) a cambio de gastar su turno de esa
+ *   ronda: si aún no le había tocado, ya no le toca; si ya se había defendido en esa ronda, puede
+ *   volver a hacerlo. Si ya jugó su turno en la ronda, no puede. El escudo con lo que sacó lo ven todos.
+ * · Los muertos (y los inconscientes que no tiran contra la muerte) salen de la rotación: el turno
+ *   se los salta hasta que alguien los cure.
  * · La tirada no cambia nada sola: al máster le sale el resultado ya calculado (con las defensas
  *   y los bufos que haya), lo puede ajustar y lo aplica o lo descarta. También puede cambiar a mano
  *   la vida, las defensas, los bufos y el equipo de cualquiera.
@@ -52,7 +58,81 @@ function statOf(state: CampaignState, t: Token | undefined, statId: string): num
 /** Nombre tal como lo ven todos los jugadores (para lo que queda escrito en el registro de tiradas). */
 const publicName = (t: Token, state: CampaignState) => tokenLook(t, { characters: state.characters, uid: '', isGM: false }).name
 
-function takeSnapshot(state: CampaignState, round: number, turn: number, guards: Guard[], buffs: Record<string, number>, condOverride: Record<string, Condition[]> = {}): TurnSnapshot {
+/**
+ * Fuera de la rotación: muerto. Los enemigos y PNJ, a 0 de vida; los personajes jugadores, cuando
+ * mueren (o a 0 si no se juega con tiradas contra la muerte) o mientras están estables e inconscientes.
+ * En cuanto alguien les cura vuelven a tener turno.
+ */
+function isOut(state: CampaignState, t: Token | undefined, rules: Rules): boolean {
+  if (!t) return true
+  const { hp } = tokenHp(t, state.characters)
+  if (hp === null || hp > 0) return false
+  if (t.kind !== 'pc' || !rules.enabled || !rules.deathSaves) return true
+  const c = state.characters.find((x) => x.id === t.refId)
+  return Boolean(c?.death?.dead || c?.death?.stable)
+}
+
+/** Si ya ha gastado su turno de esta ronda defendiéndose. */
+const spentDefending = (combat: Combat, tokenId: string, round = combat.round) => combat.defended?.[tokenId]?.round === round
+
+/**
+ * Si alguien puede defenderse de un ataque ahora: tiene que estar en el combate, en pie, sin un
+ * estado que le haga perder el turno y, o no haber jugado aún en esta ronda (gasta su turno), o
+ * haberse defendido ya en ella (su ronda ya es para defenderse).
+ */
+function canDefend(state: CampaignState, rules: Rules, t: Token | undefined, attackerId: string): { ok: boolean; why: string } {
+  const { combat, characters } = state
+  if (!t || t.id === attackerId) return { ok: false, why: '' }
+  const idx = combat.order.findIndex((s) => s.tokenId === t.id)
+  if (idx < 0) return { ok: false, why: 'No está en el combate' }
+  const { hp } = tokenHp(t, characters)
+  if (isOut(state, t, rules) || (hp !== null && hp <= 0)) return { ok: false, why: 'Está fuera de combate' }
+  const stun = tokenConditions(t, characters).find((c) => c.skip)
+  if (stun) return { ok: false, why: `Está ${stun.name.toLowerCase()}` }
+  if (spentDefending(combat, t.id)) return { ok: true, why: 'Ya se defiende esta ronda' }
+  if (idx > combat.turn) return { ok: true, why: 'Gastará su turno de esta ronda' }
+  return { ok: false, why: 'Ya ha jugado su turno en esta ronda' }
+}
+
+/** Lo que suma al defenderse: su estadística de defensa y sus armaduras (o su bono, si no es un jugador). */
+function defenseBonus(state: CampaignState, t: Token, rules: Rules): number {
+  if (t.kind !== 'pc') return t.bonus ?? 0
+  return statOf(state, t, rules.defenseStat) + itemBonus(state.sheets[t.refId], 'def')
+}
+
+/** Tira la defensa de `t` contra la tirada de ataque `attackRoll`. Devuelve un error o null. */
+async function rollDefense(state: CampaignState, rules: Rules, t: Token, attack: { roll: string; actor: string }): Promise<string | null> {
+  const { combat, tokens, campaign, act } = state
+  const value = defenseBonus(state, t, rules)
+  const r = actionRoll(value)
+  const attacker = tokens.find((x) => x.id === attack.actor)
+  const statName = campaign.statDefs.find((d) => d.id === rules.defenseStat)?.name ?? 'defensa'
+  const extra = r.crit ? ' · ¡CRÍTICO!' : r.fumble ? ' · ¡PIFIA!' : ''
+  const err = await act.roll({
+    expr: r.expr,
+    preset: { expr: r.expr, parts: r.parts, total: r.total },
+    // La defensa la ven todos (también la de los enemigos).
+    secret: false,
+    label: `Se defiende${attacker ? ` de ${publicName(attacker, state)}` : ''}${extra}`,
+    character: publicName(t, state),
+    ...(t.kind === 'pc' ? { characterId: t.refId } : {}),
+    action: { kind: 'defend', actor: t.id, target: t.id, against: attack.roll, round: combat.round, turn: combat.turn, turnKey: combat.turnKey ?? '', value: r.value, crit: r.crit, fumble: r.fumble, stat: t.kind === 'pc' ? statName : 'bono' },
+  })
+  if (err) return err
+  // Las armaduras con usos contados gastan uno al defender.
+  const sheet = t.kind === 'pc' ? state.sheets[t.refId] : undefined
+  if (sheet) {
+    let inv = sheet.inventory
+    for (const a of inv.filter((it) => it.kind === 'armadura' && isActive(it) && usesLeft(it) !== Infinity)) inv = spendUse(inv, a.id)
+    if (inv !== sheet.inventory) await act.patchSheet(t.refId, { inventory: inv })
+  }
+  return null
+}
+
+/** La tirada de defensa contra un ataque, si ya se ha tirado. */
+const defenseFor = (rolls: Roll[], attackRollId: string) => rolls.find((r) => r.action?.kind === 'defend' && r.action.against === attackRollId)
+
+function takeSnapshot(state: CampaignState, round: number, turn: number, guards: Guard[], buffs: Record<string, number>, condOverride: Record<string, Condition[]> = {}, defended: Combat['defended'] = state.combat.defended ?? {}): TurnSnapshot {
   const tokenHpMap: Record<string, number> = {}
   for (const t of state.tokens) if (t.kind !== 'pc' && t.hp !== null) tokenHpMap[t.id] = t.hp
   const pcHp: Record<string, number> = {}
@@ -63,7 +143,7 @@ function takeSnapshot(state: CampaignState, round: number, turn: number, guards:
   }
   const cond: Record<string, Condition[]> = {}
   for (const t of state.tokens) cond[t.id] = condOverride[t.id] ?? tokenConditions(t, state.characters)
-  return { round, turn, tokenHp: tokenHpMap, pcHp, guards, buffs, cond, death }
+  return { round, turn, tokenHp: tokenHpMap, pcHp, guards, buffs, cond, death, defended }
 }
 
 async function restoreSnapshot(state: CampaignState, snap: TurnSnapshot) {
@@ -207,17 +287,21 @@ export function CombatSetup({ onClose }: { onClose: () => void }) {
     if (!order.length) return setError('Elige al menos a uno')
     const guards: Guard[] = []
     const buffs = {}
+    // Empieza el primero que siga en pie.
+    const turn = Math.max(0, order.findIndex((s) => !isOut(state, tokens.find((t) => t.id === s.tokenId), rules)))
     await act.saveCombat({
       ...combat,
       active: true,
       round: 1,
-      turn: 0,
+      turn,
       order,
       guards,
       buffs,
+      defended: {},
+      threats: [],
       applied: [],
       turnKey: newId(),
-      history: [takeSnapshot(state, 1, 0, guards, buffs)],
+      history: [takeSnapshot(state, 1, turn, guards, buffs, {}, {})],
       ended: null,
       resume: null,
       resumeSnap: null,
@@ -343,6 +427,15 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
   // Turno (turnKey) en el que el máster ha decidido tirar él por el jugador.
   const [takenOver, setTakenOver] = useState('')
   const [busy, setBusy] = useState(false)
+  const bannerTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const warned = useRef<Set<string> | null>(null)
+  useEffect(() => () => clearTimeout(bannerTimer.current), [])
+  /** Enseña un aviso grande un rato. */
+  const flash = (b: NonNullable<typeof banner>, ms: number) => {
+    clearTimeout(bannerTimer.current)
+    setBanner(b)
+    bannerTimer.current = setTimeout(() => setBanner(null), ms)
+  }
 
   const slots = combat.order.map((s) => ({ ...s, t: tokens.find((t) => t.id === s.tokenId) })).filter((s): s is typeof s & { t: Token } => Boolean(s.t))
   const teams = [...new Set(slots.map((s) => teamOf(s, s.t)))]
@@ -356,6 +449,8 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
   const guards = combat.guards ?? []
   const buffs = combat.buffs ?? {}
   const history = combat.history ?? []
+  const threats = combat.threats ?? []
+  const applied = combat.applied ?? []
 
   // Aviso grande cada vez que cambia el turno.
   useEffect(() => {
@@ -369,9 +464,7 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
     lastTurn.current = key
     const mine = isMine(currentToken.id)
     const name = nameOf(currentToken)
-    setBanner({ key, text: first ? `¡Empieza el combate! Turno de ${name}` : mine ? `¡Te toca, ${name}!` : `Turno de ${name}`, mine })
-    const t = setTimeout(() => setBanner(null), 2200)
-    return () => clearTimeout(t)
+    flash({ key, text: first ? `¡Empieza el combate! Turno de ${name}` : mine ? `¡Te toca, ${name}!` : `Turno de ${name}`, mine }, 2200)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [combat.active, combat.round, combat.turn, currentToken?.id])
 
@@ -382,9 +475,7 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
     lastEnded.current = endedKey
     if (prev === undefined || !endedKey || prev === endedKey) return
     const w = combat.ended!.winner
-    setBanner({ key: endedKey, text: w === 'Nadie' ? '¡Han caído todos!' : `¡Fin del combate! Ganan: ${w}`, mine: false, big: true })
-    const t = setTimeout(() => setBanner(null), 3500)
-    return () => clearTimeout(t)
+    flash({ key: endedKey, text: w === 'Nadie' ? '¡Han caído todos!' : `¡Fin del combate! Ganan: ${w}`, mine: false, big: true }, 3500)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endedKey])
 
@@ -396,6 +487,30 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
         .reverse(),
     [rolls, combat.round, combat.turn, combat.turnKey],
   )
+  // Las defensas van dentro del ataque del que se defienden, no como una acción aparte.
+  const pendingActions = turnActions.filter((r) => !r.action!.against)
+  // Defensas tiradas que el máster aún no ha aplicado: su escudo ya se ve.
+  const pendingDefense = new Map(turnActions.filter((r) => r.action!.against && !applied.includes(r.id)).map((r) => [r.action!.actor, r.action!.fumble ? 0 : r.action!.value]))
+  // Ataques ocultos a mis personajes: no veo la tirada, pero me entero y me puedo defender.
+  const myThreats = isGM ? [] : threats.filter((th) => th.turnKey === combat.turnKey && !applied.includes(th.roll) && isMine(th.target))
+
+  // «¡Te atacan!» a quien le atacan, para que decida si se defiende.
+  useEffect(() => {
+    const incoming = [
+      ...turnActions.filter((r) => r.action!.kind === 'attack' && isMine(r.action!.target) && !applied.includes(r.id)).map((r) => ({ id: r.id, actor: r.action!.actor })),
+      ...myThreats.map((th) => ({ id: th.roll, actor: th.actor })),
+    ]
+    if (!warned.current) {
+      warned.current = new Set(incoming.map((x) => x.id))
+      return
+    }
+    const fresh = incoming.filter((x) => !warned.current!.has(x.id))
+    if (!fresh.length) return
+    fresh.forEach((x) => warned.current!.add(x.id))
+    const a = tokens.find((t) => t.id === fresh[0].actor)
+    flash({ key: fresh[0].id, text: `¡${a ? nameOf(a) : 'Alguien'} te ataca!`, mine: true }, 2200)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turnActions, threats])
 
   const bannerView = banner && (
     <div key={banner.key} className={`turn-banner ${banner.mine ? 'mine' : ''} ${banner.big ? 'big' : ''}`}>
@@ -444,7 +559,7 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
    * Pasa al siguiente turno (o al que se elija). Aplica los estados de quien empieza (pierden una
    * ronda; el daño queda pendiente para el máster) y guarda la foto del turno que empieza.
    */
-  function goTo(turn: number, round: number) {
+  function goTo(turn: number, round: number, skipped: Token[] = []) {
     return run(async () => {
       const nextId = combat.order[turn]?.tokenId
       const nextToken = tokens.find((t) => t.id === nextId)
@@ -453,6 +568,17 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
       const turnKey = newId()
       let turnStart: Combat['turnStart'] = null
       const condOverride: Record<string, Condition[]> = {}
+      // A quien se salta por haberse defendido también se le pasa una ronda de sus estados.
+      for (const t of skipped) {
+        const list = tokenConditions(t, characters)
+        if (!list.length) continue
+        const left = startOfTurn(list).next
+        if (JSON.stringify(left) === JSON.stringify(list)) continue
+        condOverride[t.id] = left
+        await saveTokenConditions(act, t, left)
+      }
+      // Lo de rondas anteriores ya no cuenta.
+      const defended = Object.fromEntries(Object.entries(combat.defended ?? {}).filter(([, d]) => d.round >= round))
       if (nextToken) {
         const list = tokenConditions(nextToken, characters)
         if (list.length) {
@@ -464,21 +590,37 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
           if (dots.length || skip) turnStart = { tokenId: nextToken.id, turnKey, dots, skip, done: !dots.length }
         }
       }
-      const snap = takeSnapshot(state, round, turn, g, buffs, condOverride)
-      await act.saveCombat({ ...combat, turn, round, guards: g, applied: [], turnKey, turnStart, history: [...history, snap].slice(-MAX_HISTORY) })
+      const snap = takeSnapshot(state, round, turn, g, buffs, condOverride, defended)
+      await act.saveCombat({ ...combat, turn, round, guards: g, defended, threats: [], applied: [], turnKey, turnStart, history: [...history, snap].slice(-MAX_HISTORY) })
     })
   }
 
+  /**
+   * Pasa al siguiente que pueda jugar: se salta a los muertos y a quien ya gastó su turno de la
+   * ronda defendiéndose (salvo que tenga veneno o algo así pendiente: entonces le toca igual,
+   * para que el máster lo aplique, aunque no pueda hacer nada más).
+   */
   function next() {
     const n = combat.order.length
     if (!n) return
-    let turn = combat.turn + 1
+    let turn = combat.turn
     let round = combat.round
-    if (turn >= n) {
-      turn = 0
-      round++
+    const skipped: Token[] = []
+    for (let i = 0; i < n * 2; i++) {
+      turn++
+      if (turn >= n) {
+        turn = 0
+        round++
+      }
+      const t = tokens.find((x) => x.id === combat.order[turn]?.tokenId)
+      if (!t || isOut(state, t, rules)) continue
+      if (spentDefending(combat, t.id, round) && !tokenConditions(t, characters).some((c) => c.dot)) {
+        skipped.push(t)
+        continue
+      }
+      break
     }
-    goTo(turn, round)
+    goTo(turn, round, skipped)
   }
 
   /** Vuelve al turno anterior y deshace todo lo que ha pasado desde que empezó. */
@@ -487,10 +629,10 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
     const prev = history[history.length - 2]
     const prevToken = tokens.find((t) => t.id === combat.order[prev.turn]?.tokenId)
     const who = prevToken ? nameOf(prevToken) : 'el anterior'
-    if (!confirm(`¿Volver al turno de ${who}? Se deshará lo que ha pasado desde que empezó ese turno (vida, defensas y bufos).`)) return
+    if (!confirm(`¿Volver al turno de ${who}? Se deshará lo que ha pasado desde que empezó ese turno (vida, defensas, bufos y quién se ha defendido).`)) return
     run(async () => {
       await restoreSnapshot(state, prev)
-      await act.saveCombat({ ...combat, round: prev.round, turn: Math.min(prev.turn, combat.order.length - 1), guards: prev.guards, buffs: prev.buffs, applied: [], turnKey: newId(), turnStart: null, history: history.slice(0, -1) })
+      await act.saveCombat({ ...combat, round: prev.round, turn: Math.min(prev.turn, combat.order.length - 1), guards: prev.guards, buffs: prev.buffs, defended: prev.defended ?? {}, threats: [], applied: [], turnKey: newId(), turnStart: null, history: history.slice(0, -1) })
     })
   }
 
@@ -522,6 +664,15 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
   const takeOver = Boolean(takenOver && takenOver === combat.turnKey)
   const canAct = currentToken && (isMine(currentToken.id) || (isGM && (!playerTurn || takeOver)))
   const turnStartHere = Boolean(combat.turnStart && currentToken && combat.turnStart.tokenId === currentToken.id && combat.turnStart.turnKey === combat.turnKey)
+  // Por qué pierde este turno quien lo tiene (aturdido, o ya se defendió en esta ronda).
+  const currentSpent = Boolean(currentToken && spentDefending(combat, currentToken.id))
+  const skipText = !currentToken
+    ? ''
+    : turnStartHere && combat.turnStart!.skip
+      ? `${nameOf(currentToken)} está ${combat.turnStart!.skip.toLowerCase()}`
+      : currentSpent
+        ? `${nameOf(currentToken)} ya gastó su turno de esta ronda defendiéndose`
+        : ''
 
   return (
     <>
@@ -536,6 +687,10 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
               const { hp, hpMax } = tokenHp(s.t, characters)
               const guard = guards.filter((g) => g.target === s.tokenId).reduce((a, g) => a + g.value, 0)
               const buff = buffs[s.tokenId] ?? 0
+              // Su defensa de esta ronda (o la que acaba de tirar): la ven todos.
+              const spent = spentDefending(combat, s.tokenId)
+              const shield = pendingDefense.get(s.tokenId) ?? (spent ? combat.defended![s.tokenId].value : undefined)
+              const out = isOut(state, s.t, rules)
               const look = tokenLook(s.t, state)
               const team = teamOf(s, s.t)
               // De los enemigos, los jugadores no saben ni la vida ni las defensas (salvo que el máster lo enseñe).
@@ -545,10 +700,10 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
               return (
                 <li
                   key={s.tokenId}
-                  className={`${i === combat.turn ? 'current' : ''} ${isMine(s.tokenId) ? 'mine' : ''} ${hp !== null && hp <= 0 ? 'down' : ''} ${drag?.from === i ? 'dragging' : ''} ${drag && drag.over === i && drag.from !== i ? (drag.from < i ? 'drop-after' : 'drop-before') : ''}`}
+                  className={`${i === combat.turn ? 'current' : ''} ${isMine(s.tokenId) ? 'mine' : ''} ${hp !== null && hp <= 0 ? 'down' : ''} ${out ? 'out' : ''} ${spent && i !== combat.turn ? 'spent' : ''} ${drag?.from === i ? 'dragging' : ''} ${drag && drag.over === i && drag.from !== i ? (drag.from < i ? 'drop-after' : 'drop-before') : ''}`}
                   style={{ ['--c' as string]: look.color, ['--team' as string]: teamColor(team, teams) }}
                   onClick={() => onOpenToken(s.tokenId)}
-                  title={`${look.name} · ${team}${hp !== null && known ? ` · ${hp}/${hpMax} de vida` : ''}${isGM ? ' · arrastra para cambiar el orden' : ''}`}
+                  title={`${look.name} · ${team}${hp !== null && known ? ` · ${hp}/${hpMax} de vida` : ''}${out ? ' · fuera de combate: no le toca' : ''}${spent ? ' · ya gastó su turno de esta ronda defendiéndose' : ''}${isGM ? ' · arrastra para cambiar el orden' : ''}`}
                   draggable={isGM}
                   onDragStart={(e) => {
                     e.dataTransfer.effectAllowed = 'move'
@@ -570,6 +725,7 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
                   <span className="co-name">{look.name}</span>
                   {known && hp !== null && <HpBar hp={hp} hpMax={hpMax} small />}
                   <span className="co-status">
+                    {out && !pcChar?.death?.dead && !pcChar?.death?.stable && <span className="co-death" title="Muerto: no le toca hasta que le curen">💀</span>}
                     {pcChar?.death?.dead && <span className="co-death" title="Muerto">💀</span>}
                     {pcChar && hp !== null && hp <= 0 && !pcChar.death?.dead && rules.deathSaves && (
                       <span className="co-death" title={pcChar.death?.stable ? 'Estable (inconsciente)' : `Inconsciente: ${pcChar.death?.ok ?? 0} éxitos, ${pcChar.death?.ko ?? 0} fallos`}>
@@ -581,12 +737,17 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
                         {c.icon}
                       </span>
                     ))}
-                    {known && guard > 0 && (
+                    {shield !== undefined && (
+                      <span className={`co-guard defending ${pendingDefense.has(s.tokenId) ? 'pending' : ''}`} title={`Se defiende con ${shield}${spent ? ': ya no le toca en esta ronda' : ''}`}>
+                        🛡{shield}
+                      </span>
+                    )}
+                    {guard > 0 && (
                       <span className="co-guard" title={`Protegido: aguanta ${guard} de daño`}>
                         🛡{guard}
                       </span>
                     )}
-                    {known && buff > 0 && (
+                    {buff > 0 && (
                       <span className="co-buff" title={`Bufo: +${buff} a su próximo ataque`}>
                         +{buff}
                       </span>
@@ -641,10 +802,18 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
 
         {isGM && editing && <SlotEditor key={editing} tokenId={editing} teams={teams} onClose={() => setEditing(null)} />}
 
-        {rules.enabled && currentToken && (canAct || turnActions.length > 0 || turnStartHere || (isGM && playerTurn)) && (
+        {rules.enabled && currentToken && (canAct || turnActions.length > 0 || turnStartHere || myThreats.length > 0 || currentSpent || (isGM && playerTurn)) && (
           <div className="combat-panel">
             {turnStartHere && <TurnStartPanel start={combat.turnStart!} />}
-            {isGM && playerTurn && !canAct && !turnActions.some((r) => r.action!.actor === currentToken.id) && (
+            {currentSpent && (
+              <p className="turn-skip">
+                🛡 <strong>{nameOf(currentToken)}</strong> ya gastó su turno de esta ronda defendiéndose.
+              </p>
+            )}
+            {myThreats.map((th) => (
+              <ThreatCard key={th.roll} threat={th} rules={rules} />
+            ))}
+            {isGM && playerTurn && !canAct && !currentSpent && !pendingActions.some((r) => r.action!.actor === currentToken.id) && (
               <div className="ap-waiting">
                 <span>
                   Le toca tirar a <strong>{memberName(campaign, currentToken.ownerId)}</strong> ({nameOf(currentToken)}).
@@ -654,8 +823,8 @@ export function CombatBar({ onOpenToken }: { onOpenToken: (tokenId: string) => v
                 </button>
               </div>
             )}
-            {canAct && <ActionPicker key={`${currentToken.id}-${combat.turnKey}`} actor={currentToken} rules={rules} done={turnActions.some((r) => r.action!.actor === currentToken.id)} skip={turnStartHere ? combat.turnStart!.skip : ''} />}
-            {turnActions.map((r) => (
+            {canAct && <ActionPicker key={`${currentToken.id}-${combat.turnKey}`} actor={currentToken} rules={rules} done={pendingActions.some((r) => r.action!.actor === currentToken.id)} skipText={skipText} />}
+            {pendingActions.map((r) => (
               <PendingAction key={r.id} roll={r} rules={rules} />
             ))}
           </div>
@@ -682,6 +851,7 @@ function SlotEditor({ tokenId, teams, onClose }: { tokenId: string; teams: strin
   const [guard, setGuard] = useState(String(guards.filter((g) => g.target === tokenId).reduce((a, g) => a + g.value, 0)))
   const [buff, setBuff] = useState(String(buffs[tokenId] ?? 0))
   const [team, setTeam] = useState(teamOf(slot, t))
+  const [spent, setSpent] = useState(spentDefending(combat, tokenId))
   if (!t || !slot) return null
   const name = tokenLook(t, state).name
 
@@ -691,11 +861,15 @@ function SlotEditor({ tokenId, teams, onClose }: { tokenId: string; teams: strin
     const nb = { ...buffs }
     if (b) nb[tokenId] = b
     else delete nb[tokenId]
+    const defended = { ...(combat.defended ?? {}) }
+    if (spent && !spentDefending(combat, tokenId)) defended[tokenId] = { round: combat.round, value: 0 }
+    if (!spent) delete defended[tokenId]
     const next: Combat = {
       ...combat,
       order: combat.order.map((s) => (s.tokenId === tokenId ? { ...s, team } : s)),
       guards: [...guards.filter((x) => x.target !== tokenId), ...(g ? [{ by: 'gm', target: tokenId, value: g }] : [])],
       buffs: nb,
+      defended,
     }
     const before = { combat, snap: takeSnapshot(state, combat.round, combat.turn, guards, buffs) }
     const hpNow: Record<string, number> = {}
@@ -734,8 +908,12 @@ function SlotEditor({ tokenId, teams, onClose }: { tokenId: string; teams: strin
           </span>
         </label>
       )}
-      <label title="Daño que aguanta antes de perder vida">
-        Defensa
+      <label className="check small-check" title="Si ya ha gastado su turno de esta ronda defendiéndose, el turno se lo salta">
+        <input type="checkbox" checked={spent} onChange={(e) => setSpent(e.target.checked)} />
+        Ya gastó su turno de esta ronda
+      </label>
+      <label title="Protección puesta a mano: daño que aguanta antes de perder vida">
+        Protección
         <input type="number" onFocus={(e) => e.currentTarget.select()} min={0} value={guard} onChange={(e) => setGuard(e.target.value)} />
       </label>
       <label title="Daño extra en su próximo ataque">
@@ -828,7 +1006,7 @@ function TurnStartPanel({ start }: { start: NonNullable<Combat['turnStart']> }) 
   )
 }
 
-function ActionPicker({ actor, rules, done, skip }: { actor: Token; rules: Rules; done: boolean; skip: string }) {
+function ActionPicker({ actor, rules, done, skipText }: { actor: Token; rules: Rules; done: boolean; skipText: string }) {
   const state = useCampaign()
   const { campaign, combat, tokens, characters, isGM, act } = state
   const [kind, setKind] = useState<ActionKind>('attack')
@@ -849,31 +1027,33 @@ function ActionPicker({ actor, rules, done, skip }: { actor: Token; rules: Rules
   const participants = combat.order.map((s) => tokens.find((t) => t.id === s.tokenId)).filter((t): t is Token => Boolean(t))
   const team = (t: Token) => teamOf(combat.order.find((s) => s.tokenId === t.id), t)
   const charOf = (t: Token) => (t.kind === 'pc' ? characters.find((c) => c.id === t.refId) : undefined)
-  const foes = participants.filter((t) => team(t) !== team(actor))
+  // A los muertos ya no se les ataca (pero sí se les puede curar).
+  const foes = participants.filter((t) => team(t) !== team(actor) && !isOut(state, t, rules))
   const friends = participants.filter((t) => team(t) === team(actor))
   // Aliados inconscientes a los que se puede estabilizar.
   const dying = rules.deathSaves ? friends.filter((t) => t.id !== actor.id && isDying(charOf(t))) : []
-  const kinds: ActionKind[] = ['attack', 'defend', 'heal', 'buff', ...(dying.length ? (['stabilize'] as ActionKind[]) : [])]
+  // Defenderse no es una acción del turno: se hace al recibir un ataque.
+  const kinds: ActionKind[] = ['attack', 'heal', 'buff', ...(dying.length ? (['stabilize'] as ActionKind[]) : [])]
   const suggested = kind === 'attack' ? foes : kind === 'buff' ? friends.filter((t) => t.id !== actor.id) : kind === 'stabilize' ? dying : friends
-  // Objetivo por defecto: al atacar, el primer rival; al defender o curar, uno mismo.
+  // Objetivo por defecto: al atacar, el primer rival en pie; al curar, uno mismo.
   const defaultTarget = kind === 'attack' ? (foes[0]?.id ?? '') : kind === 'buff' || kind === 'stabilize' ? (suggested[0]?.id ?? actor.id) : actor.id
   const chosen = participants.some((t) => t.id === target) ? target : defaultTarget
 
-  const statId = kind === 'attack' ? attackStat : kind === 'defend' ? rules.defenseStat : rules.healStat
+  const statId = kind === 'attack' ? attackStat : rules.healStat
   // Objetos: el arma con la que ataca suma su daño; armaduras y demás equipados suman siempre.
   const sheet = pc ? state.sheets[actor.refId] : undefined
   const weapons = (sheet?.inventory ?? []).filter((it) => it.kind === 'arma' && isActive(it))
   const weapon = weapons.find((w) => w.id === weaponId) ?? (weaponId === 'none' ? undefined : weapons[0])
   const weaponAtk = (weapon?.effects ?? []).filter((e) => e.stat === 'atk').reduce((a, e) => a + e.value, 0)
   const gear =
-    kind === 'attack' ? weaponAtk + itemBonus(sheet, 'atk', (it) => it.kind === 'arma') : kind === 'defend' ? itemBonus(sheet, 'def') : kind === 'heal' || kind === 'buff' || kind === 'stabilize' ? itemBonus(sheet, 'heal') : 0
+    kind === 'attack' ? weaponAtk + itemBonus(sheet, 'atk', (it) => it.kind === 'arma') : kind === 'heal' || kind === 'buff' || kind === 'stabilize' ? itemBonus(sheet, 'heal') : 0
   const value = pc ? statOf(state, actor, statId) + gear : bonus
 
   const me = charOf(actor)
   const defaultExpr = `1d20${value ? (value > 0 ? `+${value}` : value) : ''}`
 
   if (me?.death?.dead) return <p className="hint combat-wait">{nameOf(actor)} ha muerto.</p>
-  if (skip && !isGM) return <p className="hint combat-wait">Pierdes este turno.</p>
+  if (skipText && !isGM) return <p className="hint combat-wait">{skipText}: pierdes este turno.</p>
   if (done && !isGM) return <p className="hint combat-wait">Ya has actuado este turno. El máster aplicará el resultado y pasará el turno.</p>
 
   // Inconsciente: en su turno solo puede tirar contra la muerte.
@@ -913,25 +1093,27 @@ function ActionPicker({ actor, rules, done, skip }: { actor: Token; rules: Rules
     const tgt = tokens.find((t) => t.id === tgtId)
     const targetName = tgt ? publicName(tgt, state) : ''
     const what =
-      k === 'death' ? 'Contra la muerte' : k === 'stabilize' ? 'Estabilizar' : k === 'attack' ? `Ataque${weapon ? ` con ${weapon.name}` : ''} (${pc ? statName(statId) : 'bono'})` : k === 'defend' ? 'Defensa' : k === 'heal' ? 'Curación' : 'Bufo'
+      k === 'death' ? 'Contra la muerte' : k === 'stabilize' ? 'Estabilizar' : k === 'attack' ? `Ataque${weapon ? ` con ${weapon.name}` : ''} (${pc ? statName(statId) : 'bono'})` : k === 'heal' ? 'Curación' : 'Bufo'
     const extra = r.crit ? ' · ¡CRÍTICO!' : r.fumble ? ' · ¡PIFIA!' : ''
+    const secret = isGM && hidden
+    const id = newId()
+    const action: RollAction = { kind: k, actor: actor.id, target: tgtId, round: combat.round, turn: combat.turn, turnKey: combat.turnKey ?? '', value: r.value, crit: r.crit, fumble: r.fumble, stat: k === 'death' ? '' : pc ? statName(statId) : 'bono' }
     const err = await act.roll({
+      id,
       expr: r.expr,
       preset: { expr: r.expr, parts: r.parts, total: r.total },
-      secret: isGM && hidden,
-      label: `${what}${targetName && tgtId !== actor.id ? ` → ${targetName}` : k === 'defend' || k === 'heal' ? ' (a sí mismo)' : ''}${extra}`,
+      secret,
+      label: `${what}${targetName && tgtId !== actor.id ? ` → ${targetName}` : k === 'heal' ? ' (a sí mismo)' : ''}${extra}`,
       character: publicName(actor, state),
       ...(pc ? { characterId: actor.refId } : {}),
-      action: { kind: k, actor: actor.id, target: tgtId, round: combat.round, turn: combat.turn, turnKey: combat.turnKey ?? '', value: r.value, crit: r.crit, fumble: r.fumble, stat: k === 'death' ? '' : pc ? statName(statId) : 'bono' },
+      action,
     })
     if (err) return setError(err)
-    // Gasta los usos: el arma al atacar, las armaduras al defender.
-    if (sheet && (k === 'attack' || k === 'defend')) {
-      let inv = sheet.inventory
-      if (k === 'attack' && weapon && usesLeft(weapon) !== Infinity) inv = spendUse(inv, weapon.id)
-      if (k === 'defend') for (const a of inv.filter((it) => it.kind === 'armadura' && isActive(it) && usesLeft(it) !== Infinity)) inv = spendUse(inv, a.id)
-      if (inv !== sheet.inventory) await act.patchSheet(actor.refId, { inventory: inv })
-    }
+    // Un ataque oculto a un jugador: no ve la tirada, pero tiene que enterarse para poder defenderse.
+    if (secret && k === 'attack' && !r.fumble && tgt?.kind === 'pc' && canDefend(state, rules, tgt, actor.id).ok)
+      await act.saveCombat({ ...combat, threats: [...(combat.threats ?? []), { roll: id, actor: actor.id, target: tgt.id, turnKey: combat.turnKey ?? '' }] })
+    // El arma gasta un uso al atacar.
+    if (sheet && k === 'attack' && weapon && usesLeft(weapon) !== Infinity) await act.patchSheet(actor.refId, { inventory: spendUse(sheet.inventory, weapon.id) })
   }
 
   return (
@@ -1015,7 +1197,7 @@ function ActionPicker({ actor, rules, done, skip }: { actor: Token; rules: Rules
           </label>
         </div>
       )}
-      {skip && isGM && <p className="hint">Está {skip.toLowerCase()}: le toca perder el turno (puedes hacerle actuar igualmente).</p>}
+      {skipText && isGM && <p className="hint">{skipText}: le toca perder el turno (puedes hacerle actuar igualmente).</p>}
       {error && <p className="error">{error}</p>}
     </div>
   )
@@ -1025,13 +1207,90 @@ function ActionPicker({ actor, rules, done, skip }: { actor: Token; rules: Rules
 // El máster aplica (o descarta) lo que se ha tirado, y puede ajustarlo antes
 // =====================================================================================
 
+/**
+ * Los botones para defenderse de un ataque: el jugador, de los suyos; el máster, de enemigos y
+ * PNJ (y de un jugador si hace falta). Defenderse gasta el turno de esta ronda.
+ */
+function DefendControls({ attack, rules }: { attack: { roll: string; actor: string; target: string }; rules: Rules }) {
+  const state = useCampaign()
+  const { tokens, campaign, combat, uid, isGM } = state
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const tgt = tokens.find((t) => t.id === attack.target)
+  const check = canDefend(state, rules, tgt, attack.actor)
+  if (!tgt || !check.ok) return null
+  const name = tokenLook(tgt, state).name
+  const mine = tgt.kind === 'pc' && tgt.ownerId === uid
+  const already = spentDefending(combat, tgt.id)
+  const cost = already ? 'ya se está defendiendo esta ronda' : 'gasta su turno de esta ronda'
+
+  async function defend() {
+    setBusy(true)
+    setError('')
+    const err = await rollDefense(state, rules, tgt!, attack)
+    if (err) setError(err)
+    setBusy(false)
+  }
+
+  if (mine)
+    return (
+      <span className="defend-row">
+        <button className="btn small defend-btn" disabled={busy} onClick={defend} title={already ? 'Ya has gastado tu turno de esta ronda en defenderte: puedes volver a hacerlo' : 'Tiras tu defensa, pero pierdes tu turno de esta ronda'}>
+          <Icon name="checked-shield" /> Defenderme <small>({already ? 'ya te defiendes esta ronda' : 'gastas tu turno'})</small>
+        </button>
+        {error && <span className="error">{error}</span>}
+      </span>
+    )
+  if (isGM && tgt.kind !== 'pc')
+    return (
+      <span className="defend-row">
+        <button className="btn small defend-btn" disabled={busy} onClick={defend} title={`${name} tira su defensa y ${cost}`}>
+          <Icon name="checked-shield" /> Que se defienda
+        </button>
+        {error && <span className="error">{error}</span>}
+      </span>
+    )
+  return (
+    <span className="defend-row hint">
+      🛡 {tgt.kind === 'pc' ? `${memberName(campaign, tgt.ownerId)} puede defender a ${name}` : `${name} puede defenderse`} ({cost}).
+      {isGM && (
+        <button className="btn small ghost" disabled={busy} onClick={defend}>
+          Defender yo por él
+        </button>
+      )}
+      {error && <span className="error">{error}</span>}
+    </span>
+  )
+}
+
+/** Un ataque oculto del máster a uno de mis personajes: no veo la tirada, pero me puedo defender. */
+function ThreatCard({ threat, rules }: { threat: NonNullable<Combat['threats']>[number]; rules: Rules }) {
+  const state = useCampaign()
+  const { tokens, rolls } = state
+  const attacker = tokens.find((t) => t.id === threat.actor)
+  const tgt = tokens.find((t) => t.id === threat.target)
+  const def = defenseFor(rolls, threat.roll)
+  const name = (t: Token | undefined) => (t ? tokenLook(t, state).name : '?')
+  return (
+    <div className="pending-action threat">
+      <span className="pa-value">⚔</span>
+      <span className="pa-text">
+        ¡{name(attacker)} ataca a {name(tgt)}!
+        {def ? ` Te defiendes con ${def.action!.fumble ? '0 (pifia)' : def.action!.value}. Esperando al máster.` : ''}
+        {!def && <DefendControls attack={threat} rules={rules} />}
+      </span>
+    </div>
+  )
+}
+
 function PendingAction({ roll, rules }: { roll: Roll; rules: Rules }) {
   const state = useCampaign()
-  const { combat, tokens, isGM } = state
+  const { combat, tokens, isGM, rolls } = state
   const a = roll.action!
   const [target, setTarget] = useState(a.target)
   const [adjust, setAdjust] = useState(0)
-  const applied = (combat.applied ?? []).includes(roll.id)
+  const appliedList = combat.applied ?? []
+  const applied = appliedList.includes(roll.id)
   const actor = tokens.find((t) => t.id === a.actor)
   const tgt = tokens.find((t) => t.id === target)
   const guards = combat.guards ?? []
@@ -1040,14 +1299,19 @@ function PendingAction({ roll, rules }: { roll: Roll; rules: Rules }) {
   if (!actor) return null
   const nameOf = (t: Token | undefined) => (t ? tokenLook(t, state).name : '?')
   const self = target === a.actor
-  // Si el jugador no puede saber la vida ni las defensas del objetivo, no se le cuentan.
-  const knowsTarget = !tgt || canSeeHp(tgt, isGM)
+
+  // La defensa del atacado, si se ha defendido (cuenta contra el objetivo que eligió el atacante).
+  const defRoll = a.kind === 'attack' && target === a.target ? defenseFor(rolls, roll.id) : undefined
+  const defense = defRoll ? (defRoll.action!.fumble ? 0 : defRoll.action!.value) : 0
+  // Pifiar al defenderse: no para nada y encima se hace daño.
+  const defFumble = Boolean(defRoll?.action!.fumble)
+  const selfHarm = defFumble ? rules.fumbleDamage : 0
 
   const guardOnTarget = guards.filter((g) => g.target === target).reduce((s, g) => s + g.value, 0)
   const buff = buffs[a.actor] ?? 0
   const damage = a.value + buff
   // Lo que se aplica, ya con defensas y bufos; el máster le suma o resta el ajuste.
-  const base = a.fumble ? rules.fumbleDamage : a.kind === 'attack' ? Math.max(0, damage - guardOnTarget) : a.value
+  const base = a.fumble ? rules.fumbleDamage : a.kind === 'attack' ? Math.max(0, damage - guardOnTarget - defense) : a.value
   const amount = Math.max(0, base + adjust)
   const adj = adjust ? ` (${base} ${adjust > 0 ? '+' : '−'} ${Math.abs(adjust)} del máster)` : ''
 
@@ -1061,19 +1325,25 @@ function PendingAction({ roll, rules }: { roll: Roll; rules: Rules }) {
     text = `${nameOf(actor)} tira contra la muerte: ${natural >= 20 ? '¡20! Se despierta con 1 de vida.' : natural === 1 ? '¡un 1! Dos fallos.' : natural >= 10 ? 'éxito.' : 'fallo.'}`
   else if (a.kind === 'stabilize') text = `${nameOf(actor)} intenta estabilizar a ${nameOf(tgt)}: ${stabilized ? 'lo consigue (deja de tirar contra la muerte).' : 'no lo consigue.'}`
   else if (a.fumble) text = `¡Pifia! ${nameOf(actor)} pierde ${amount} de vida${adj}.`
-  else if (a.kind === 'attack' && !knowsTarget) text = `${nameOf(actor)} hace ${damage} de daño${a.crit ? ' (crítico)' : ''} a ${nameOf(tgt)}.`
-  else if (a.kind === 'attack')
-    text = `${nameOf(actor)} hace ${damage} de daño${buff ? ` (${a.value} + ${buff} de bufo)` : ''}${a.crit ? ' (crítico)' : ''} a ${nameOf(tgt)}${guardOnTarget ? `, que se protege con ${guardOnTarget}` : ''}: pierde ${amount}${adj}.`
-  else if (a.kind === 'defend') text = `${nameOf(actor)} protege a ${self ? 'sí mismo' : nameOf(tgt)}: aguantará ${amount} de daño${adj}.`
+  else if (a.kind === 'attack') {
+    const protections = [defRoll ? `se defiende con ${defense}${defFumble ? ` (¡pifia! pierde ${selfHarm} más)` : ''}` : '', guardOnTarget ? `tiene ${guardOnTarget} de protección` : ''].filter(Boolean).join(' y ')
+    text = `${nameOf(actor)} hace ${damage} de daño${buff ? ` (${a.value} + ${buff} de bufo)` : ''}${a.crit ? ' (crítico)' : ''} a ${nameOf(tgt)}${protections ? `, que ${protections}` : ''}: pierde ${amount + selfHarm}${adj}.`
+  } else if (a.kind === 'defend') text = `${nameOf(actor)} protege a ${self ? 'sí mismo' : nameOf(tgt)}: aguantará ${amount} de daño${adj}.`
   else if (a.kind === 'heal') text = `${nameOf(actor)} cura ${amount} de vida a ${self ? 'sí mismo' : nameOf(tgt)}${adj}.`
   else text = `${nameOf(actor)} da +${amount} al próximo ataque de ${nameOf(tgt)}${adj}.`
 
+  // Lo que queda resuelto al aplicar o descartar: el ataque, su defensa y el aviso al jugador.
+  const settle = (next: Combat): Combat => ({
+    ...next,
+    applied: [...appliedList, roll.id, ...(defRoll ? [defRoll.id] : [])],
+    threats: (combat.threats ?? []).filter((th) => th.roll !== roll.id),
+  })
+
   async function apply() {
-    const done = [...(combat.applied ?? []), roll.id]
     const before = { combat, snap: takeSnapshot(state, combat.round, combat.turn, guards, buffs) }
     const hpNow: Record<string, number> = {}
     const hurt = (t: Token, delta: number) => changeHpBy(state, t, delta, hpNow, a.crit)
-    let next: Combat = { ...combat, applied: done }
+    let next: Combat = { ...combat }
     if (a.kind === 'death' && actor!.kind === 'pc') {
       const c = state.characters.find((x) => x.id === actor!.refId)
       const { death, wake } = applyDeathSave(c?.death, natural)
@@ -1084,14 +1354,16 @@ function PendingAction({ roll, rules }: { roll: Roll; rules: Rules }) {
       if (c && stabilized) await state.act.saveCharacter(c.id, { death: { ok: c.death?.ok ?? 0, ko: c.death?.ko ?? 0, stable: true, dead: false } })
     } else if (a.fumble) await hurt(actor!, -amount)
     else if (a.kind === 'attack' && tgt) {
-      await hurt(tgt, -amount)
+      await hurt(tgt, -(amount + selfHarm))
       const nb = { ...buffs }
       delete nb[a.actor]
       next = { ...next, guards: guards.filter((g) => g.target !== target), buffs: nb }
+      // Quien se ha defendido ha gastado su turno de esta ronda (y todos ven con cuánto se defendió).
+      if (defRoll) next = { ...next, defended: { ...(combat.defended ?? {}), [tgt.id]: { round: combat.round, value: defense } } }
     } else if (a.kind === 'defend') next = { ...next, guards: [...guards, { by: a.actor, target, value: amount }] }
     else if (a.kind === 'heal' && tgt) await hurt(tgt, amount)
     else if (a.kind === 'buff') next = { ...next, buffs: { ...buffs, [target]: (buffs[target] ?? 0) + amount } }
-    await saveOrFinish(state, next, hpNow, before)
+    await saveOrFinish(state, settle(next), hpNow, before)
   }
 
   return (
@@ -1099,7 +1371,10 @@ function PendingAction({ roll, rules }: { roll: Roll; rules: Rules }) {
       <span className="pa-value" title="Lo que salió en la tirada">
         {a.fumble ? '1' : a.kind === 'death' ? natural : a.value}
       </span>
-      <span className="pa-text">{text}</span>
+      <span className="pa-text">
+        {text}
+        {!applied && a.kind === 'attack' && !a.fumble && !defRoll && target === a.target && <DefendControls attack={{ roll: roll.id, actor: a.actor, target: a.target }} rules={rules} />}
+      </span>
       {applied ? (
         <span className="hint">Hecho</span>
       ) : isGM ? (
@@ -1120,9 +1395,9 @@ function PendingAction({ roll, rules }: { roll: Roll; rules: Rules }) {
             </label>
           )}
           <button className="btn small primary" onClick={apply}>
-            Aplicar{special ? '' : ` ${amount}`}
+            Aplicar{special ? '' : ` ${amount + selfHarm}`}
           </button>
-          <button className="btn small" onClick={() => state.act.saveCombat({ ...combat, applied: [...(combat.applied ?? []), roll.id] })} title="No aplicar esta tirada">
+          <button className="btn small" onClick={() => state.act.saveCombat(settle(combat))} title="No aplicar esta tirada">
             Descartar
           </button>
         </span>

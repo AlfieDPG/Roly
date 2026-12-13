@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { BoardImage, BoardState, Campaign, Character, ChatMessage, Combat, Entry, Foe, Item, Ping, Reveal, Roll, RollAction, RollPart, SavedMap, Sheet, ShownSheet, TileMap, Token } from './types'
+import type { BoardImage, BoardState, Campaign, Character, ChatMessage, Combat, Entry, Foe, Item, Picture, Ping, Reveal, Roll, RollAction, RollPart, SavedMap, Sheet, ShownSheet, Spotlight, TileMap, Token } from './types'
 
 export interface RollOptions {
   expr: string
@@ -10,6 +10,8 @@ export interface RollOptions {
   /** Resultado ya sorteado (las acciones de combate calculan el crítico antes de guardar). */
   preset?: { expr: string; parts: RollPart[]; total: number }
   action?: RollAction
+  /** Id de la tirada, si quien tira lo necesita saber antes (newId()). */
+  id?: string
 }
 
 /**
@@ -45,6 +47,12 @@ export interface Actions {
   patchImage(id: string, patch: Partial<Omit<BoardImage, 'id'>>): Promise<void>
   removeImage(id: string): Promise<void>
   ping(x: number, y: number): Promise<void>
+
+  /** Biblioteca de imágenes del máster (solo él la ve). */
+  savePicture(id: string | null, picture: Omit<Picture, 'id'>): Promise<string>
+  deletePicture(id: string): Promise<void>
+  /** Enseña a todos en grande una imagen de la biblioteca (se copia para que la puedan ver). */
+  showPicture(picture: Picture): Promise<void>
 
   saveCombat(combat: Combat): Promise<void>
 
@@ -91,6 +99,10 @@ export interface CampaignState {
   foes: Foe[]
   /** Objetos preparados por el máster (vacío para los jugadores). */
   items: Item[]
+  /** Biblioteca de imágenes del máster (vacía para los jugadores). */
+  pictures: Picture[]
+  /** La imagen de la biblioteca que se está enseñando a todos, si la hay. */
+  spotPicture: { src: string; name: string } | null
   board: BoardState
   customBackground: string
   /** Mapa pintado con el creador de mapas, o null. */
@@ -222,6 +234,14 @@ export function tokenImage(t: Token, characters: Character[]): string {
   if (t.kind === 'pc') return characters.find((x) => x.id === t.refId)?.image ?? ''
   return t.image
 }
+
+/** Enseña algo a todos en grande (o deja de enseñarlo con null). */
+export function showToAll(act: Actions, s: Omit<Spotlight, 'at'> | null): Promise<void> {
+  return act.updateBoard({ spotlight: s ? { ...s, at: Date.now() } : null })
+}
+
+/** Si eso es lo que se está enseñando a todos ahora mismo. */
+export const isShown = (board: BoardState, kind: Spotlight['kind'], id: string) => board.spotlight?.kind === kind && board.spotlight.id === id
 
 /** Enseña un PNJ o región a los jugadores (si no lo estaba ya). */
 export function setEntryRevealed(act: Actions, e: Entry, revealed: boolean): Promise<void> {

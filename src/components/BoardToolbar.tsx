@@ -1,6 +1,7 @@
 import { useState, type MutableRefObject } from 'react'
 import { BACKGROUNDS, TOKEN_COLORS } from '../lib/boards'
 import { characterColor, foeToken, setEntryRevealed, useCampaign, type EndSessionOptions } from '../lib/campaign'
+import { dragToBoard } from '../lib/dnd'
 import { pickImage } from '../lib/image'
 import type { Token } from '../lib/types'
 import type { BoardApi } from './Board'
@@ -167,6 +168,7 @@ export function BoardToolbar({ api }: { api: MutableRefObject<BoardApi | null> }
 
       {menu === 'token' && (
         <div className="popover toolbar-menu token-menu">
+          <p className="hint">Pulsa para ponerlo en el centro, o arrástralo al tablero para ponerlo justo ahí.</p>
           <h4>Personajes jugadores</h4>
           {missingPCs.length === 0 ? (
             <p className="hint">Todos están ya en el tablero.</p>
@@ -179,7 +181,7 @@ export function BoardToolbar({ api }: { api: MutableRefObject<BoardApi | null> }
                 Todos ({missingPCs.length})
               </button>
               {missingPCs.map((c) => (
-                <button key={c.id} className="btn small" onClick={() => run(() => act.addToken(base({ kind: 'pc', refId: c.id, ownerId: c.ownerId, name: c.name, color: characterColor(c) })))}>
+                <button key={c.id} className="btn small" {...dragToBoard({ kind: 'pc', id: c.id })} onClick={() => run(() => act.addToken(base({ kind: 'pc', refId: c.id, ownerId: c.ownerId, name: c.name, color: characterColor(c) })))}>
                   {c.name}
                 </button>
               ))}
@@ -194,6 +196,7 @@ export function BoardToolbar({ api }: { api: MutableRefObject<BoardApi | null> }
                 <button
                   key={f.id}
                   className="btn small foe-chip"
+                  {...dragToBoard({ kind: 'foe', id: f.id })}
                   onClick={() => {
                     const p = at()
                     run(() => act.addToken(foeToken(f, tokens, p.x, p.y)))

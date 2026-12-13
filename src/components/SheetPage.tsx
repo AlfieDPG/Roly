@@ -187,7 +187,7 @@ export function SheetPage() {
                 <ul className="inv-list">
                   {inventory.map((it) => (
                     <li key={it.id} className={`${it.qty <= 0 || usesLeft(it) === 0 ? 'spent' : ''} ${isActive(it) ? 'equipped' : ''}`} title={it.note || undefined}>
-                      <ItemIconView id={it.icon} size={30} />
+                      <ItemIconView id={it.icon} image={it.image} size={30} />
                       <span className="inv-name">
                         {it.name}
                         <ItemSummary item={it} />

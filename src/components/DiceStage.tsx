@@ -3,12 +3,14 @@ import { rollLook, type CampaignState } from '../lib/campaign'
 import { toAnimation } from '../lib/dice'
 import type { Roll } from '../lib/types'
 
-// La librería de dados 3D pesa bastante: se carga la primera vez que hace falta.
+// La librería de dados 3D pesa bastante: se carga sola al poco de abrir la mesa, no en la primera tirada.
 type Box = {
   initialize(): Promise<void>
   roll(notation: string): Promise<unknown>
   updateConfig(c: Record<string, unknown>): Promise<void>
   clearDice(): void
+  loadSounds(): Promise<void>
+  loadAudio(src: string): Promise<HTMLAudioElement>
   sounds: boolean
 }
 
@@ -19,8 +21,10 @@ type Box = {
  */
 export const STAGE_W = 1200
 export const STAGE_H = 760
-/** Margen para relojes un poco desajustados al decidir si una tirada es «de ahora». */
-const RECENT_MS = 4000
+/** Lo máximo que se espera a que ruede una tirada antes de enseñar el resultado igualmente. */
+const MAX_ROLL_MS = 5000
+/** Tiradas que pueden esperar su turno para animarse; las más antiguas salen ya sin animación. */
+const MAX_WAITING = 2
 
 const SOUND_KEY = 'roly.sonidoDados'
 export const soundEnabled = () => localStorage.getItem(SOUND_KEY) !== 'no'
@@ -35,10 +39,22 @@ interface Toast {
   secret: boolean
 }
 
+const sleep = (ms: number) => new Promise<void>((res) => setTimeout(res, ms))
+/** Lo que tarde más de `ms` se da por perdido (devuelve null) para no dejar a nadie esperando. */
+const within = <T,>(p: Promise<T>, ms: number) => Promise.race([p, sleep(ms).then(() => null)])
+
 /**
  * Anima en 3D cada tirada nueva que llega (de cualquiera) y luego enseña el total en grande.
  * El resultado ya viene decidido por el sorteo (dice.ts); los dados solo lo representan.
  * Devuelve los ids que aún están rodando, para que el registro no destripe el resultado.
+ *
+ * Para que nadie se quede sin ver una tirada ni la vea tarde:
+ * · Son nuevas las que llegan después de la primera carga (no se mira la hora de cada ordenador,
+ *   que puede ir adelantada o atrasada).
+ * · Los dados se preparan al abrir la mesa y los sonidos se cargan aparte, sin hacer esperar.
+ * · Con la pestaña en segundo plano el navegador congela las animaciones: ahí no se anima nada
+ *   y el resultado sale directamente en el registro.
+ * · Cada paso tiene un tiempo máximo: si algo se atasca, el resultado sale igualmente.
  */
 export function useDiceAnimation(rolls: Roll[], loading: boolean, viewer: Pick<CampaignState, 'characters' | 'uid' | 'isGM'>) {
   const viewerRef = useRef(viewer)
@@ -46,18 +62,21 @@ export function useDiceAnimation(rolls: Roll[], loading: boolean, viewer: Pick<C
   const [rolling, setRolling] = useState<Set<string>>(new Set())
   const [toast, setToast] = useState<Toast | null>(null)
   const seen = useRef<Set<string> | null>(null)
-  const [openedAt] = useState(() => Date.now())
   const queue = useRef<Roll[]>([])
   const running = useRef(false)
+  const boxLoad = useRef<Promise<Box | null> | null>(null)
   const box = useRef<Box | null>(null)
-  const broken = useRef(false)
+  const soundsReady = useRef(false)
+  /** Corta la animación en curso (al pasar la pestaña a segundo plano). */
+  const abort = useRef<(() => void) | null>(null)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const clearTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
-  const done = (id: string) =>
+  const done = (...ids: string[]) =>
     setRolling((s) => {
+      if (!ids.some((id) => s.has(id))) return s
       const n = new Set(s)
-      n.delete(id)
+      ids.forEach((id) => n.delete(id))
       return n
     })
 
@@ -68,91 +87,153 @@ export function useDiceAnimation(rolls: Roll[], loading: boolean, viewer: Pick<C
     toastTimer.current = setTimeout(() => setToast(null), 2600)
   }
 
-  async function getBox(): Promise<Box | null> {
-    if (box.current || broken.current) return box.current
+  function getBox(): Promise<Box | null> {
+    if (!boxLoad.current)
+      boxLoad.current = (async () => {
+        try {
+          const { default: DiceBox } = await import('@3d-dice/dice-box-threejs')
+          if (!document.querySelector('#dice-stage')) return null
+          const b = new DiceBox('#dice-stage', {
+            assetPath: './dados/',
+            // Los sonidos se cargan después, aparte: así no retrasan los primeros dados.
+            sounds: false,
+            volume: 60,
+            shadows: true,
+            theme_surface: 'green-felt',
+            sound_dieMaterial: 'plastic',
+            theme_material: 'plastic',
+            gravity_multiplier: 400,
+            light_intensity: 0.9,
+            baseScale: 140,
+            strength: 1.4,
+          }) as unknown as Box
+          const ok = await within(b.initialize().then(() => true), 15000)
+          if (!ok) throw new Error('Los dados 3D tardan demasiado en prepararse')
+          // La librería espera a que cada sonido se pueda reproducir entero, y algunos navegadores
+          // no lo avisan nunca hasta que se toca la página: se piden y se sigue sin esperar.
+          b.loadAudio = (src: string) => {
+            const a = new Audio()
+            a.preload = 'auto'
+            a.src = src
+            return Promise.resolve(a)
+          }
+          b.loadSounds().then(
+            () => (soundsReady.current = true),
+            () => {},
+          )
+          box.current = b
+          return b
+        } catch (e) {
+          console.warn('Dados 3D no disponibles', e)
+          return null
+        }
+      })()
+    return boxLoad.current
+  }
+
+  /** Hace rodar los dados de una tirada. Nunca tarda más de unos segundos. */
+  async function animate(r: Roll) {
+    const notation = toAnimation(r.parts)
+    if (!notation) return
+    // La primera vez puede estar aún cargando: si tarda, esta tirada sale sin animación.
+    const b = await within(getBox(), 4000)
+    if (!b || document.hidden) return
+    clearTimeout(clearTimer.current)
     try {
-      const { default: DiceBox } = await import('@3d-dice/dice-box-threejs')
-      const b = new DiceBox('#dice-stage', {
-        assetPath: './dados/',
-        sounds: true,
-        volume: 60,
-        shadows: true,
-        theme_surface: 'green-felt',
-        sound_dieMaterial: 'plastic',
-        theme_material: 'plastic',
-        gravity_multiplier: 400,
-        light_intensity: 0.9,
-        baseScale: 140,
-        strength: 1.4,
-      }) as unknown as Box
-      await b.initialize()
-      box.current = b
+      const color = rollLook(r, viewerRef.current).color
+      b.sounds = soundEnabled() && soundsReady.current
+      await within(
+        b.updateConfig({
+          theme_customColorset: { name: `roly-${color}`, foreground: '#fbf3e4', background: color, outline: '#1b1410', edge: color, texture: 'marble', material: 'plastic' },
+        }),
+        2500,
+      )
+      await new Promise<void>((resolve) => {
+        let finished = false
+        const end = () => {
+          if (finished) return
+          finished = true
+          clearTimeout(limit)
+          abort.current = null
+          resolve()
+        }
+        const limit = setTimeout(end, MAX_ROLL_MS)
+        abort.current = end
+        Promise.resolve(seeded(r.id, () => b.roll(notation))).then(end, end)
+      })
     } catch (e) {
-      console.warn('Dados 3D no disponibles', e)
-      broken.current = true
+      console.warn('No se ha podido animar la tirada', e)
     }
-    return box.current
+    clearTimer.current = setTimeout(() => box.current?.clearDice(), 3500)
   }
 
   async function run() {
     if (running.current) return
     running.current = true
-    while (queue.current.length) {
-      // Si se acumulan muchas, las antiguas se resuelven sin animación.
-      while (queue.current.length > 2) {
-        const skipped = queue.current.shift()!
-        done(skipped.id)
+    try {
+      while (queue.current.length) {
+        // Si se acumulan, las más antiguas salen ya (en el registro) sin hacer esperar a las nuevas.
+        while (queue.current.length > MAX_WAITING) done(queue.current.shift()!.id)
+        const r = queue.current.shift()!
+        if (!document.hidden) await animate(r)
+        done(r.id)
+        if (!document.hidden) showToast(r)
+        if (queue.current.length && !document.hidden) await sleep(350)
       }
-      const r = queue.current.shift()!
-      const notation = toAnimation(r.parts)
-      const b = notation ? await getBox() : null
-      if (b && notation) {
-        clearTimeout(clearTimer.current)
-        try {
-          const color = rollLook(r, viewerRef.current).color
-          b.sounds = soundEnabled()
-          await b.updateConfig({
-            theme_customColorset: { name: `roly-${color}`, foreground: '#fbf3e4', background: color, outline: '#1b1410', edge: color, texture: 'marble', material: 'plastic' },
-          })
-          await Promise.race([seeded(r.id, () => b.roll(notation)), new Promise((res) => setTimeout(res, 6000))])
-        } catch (e) {
-          console.warn('No se ha podido animar la tirada', e)
-        }
-      }
-      done(r.id)
-      showToast(r)
-      clearTimer.current = setTimeout(() => box.current?.clearDice(), 3500)
-      if (queue.current.length) await new Promise((res) => setTimeout(res, 500))
+    } finally {
+      running.current = false
     }
-    running.current = false
   }
+
+  // Los dados se preparan al poco de abrir la mesa, para que la primera tirada no espere a nada.
+  useEffect(() => {
+    const t = setTimeout(() => getBox(), 1500)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  // Al pasar a segundo plano: lo pendiente se resuelve ya (el navegador congelaría la animación).
+  useEffect(() => {
+    const onVisibility = () => {
+      if (!document.hidden) return
+      const ids = queue.current.map((r) => r.id)
+      queue.current = []
+      abort.current?.()
+      if (ids.length) done(...ids)
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     if (loading) return
-    if (!seen.current) seen.current = new Set()
-    // Solo se animan las tiradas hechas después de abrir la partida. Mirar la hora (y no «lo que
-    // había en la primera lista») evita repetir las últimas al recargar, aunque lleguen tarde.
-    const fresh = rolls
-      .filter((r) => !seen.current!.has(r.id))
-      .filter((r) => {
-        const at = r.createdAt?.toMillis()
-        if (at === undefined || at >= openedAt - RECENT_MS) return true
-        seen.current!.add(r.id)
-        return false
-      })
-      .reverse()
+    // Lo que ya estaba al abrir la partida no se anima.
+    if (!seen.current) {
+      seen.current = new Set(rolls.map((r) => r.id))
+      return
+    }
+    const fresh = rolls.filter((r) => !seen.current!.has(r.id)).reverse()
     if (!fresh.length) return
     fresh.forEach((r) => seen.current!.add(r.id))
-    setRolling((s) => new Set([...s, ...fresh.map((r) => r.id)]))
+    // En segundo plano no se anima: el resultado sale ya en el registro.
+    if (document.hidden) return
+    const ids = fresh.map((r) => r.id)
+    setRolling((s) => new Set([...s, ...ids]))
+    // Pase lo que pase, el resultado no se queda oculto más de unos segundos.
+    setTimeout(() => done(...ids), MAX_ROLL_MS * (MAX_WAITING + 1) + 2000)
     queue.current.push(...fresh)
     run()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [rolls, loading])
 
-  useEffect(() => () => {
-    clearTimeout(toastTimer.current)
-    clearTimeout(clearTimer.current)
-  }, [])
+  useEffect(
+    () => () => {
+      clearTimeout(toastTimer.current)
+      clearTimeout(clearTimer.current)
+    },
+    [],
+  )
 
   return { rolling, toast }
 }

@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom'
 import { HIDDEN_NAME, characterColor, shownName, useCampaign } from '../lib/campaign'
+import { dragToBoard } from '../lib/dnd'
 import type { UiIconName } from '../lib/uiIcons'
 import { HpBar, Icon, Portrait } from './ui'
 
@@ -21,6 +22,7 @@ export function NavRail({ sub, onNewCharacter }: { sub: string; onNewCharacter: 
       ? ([
           ['enemigos', 'orc-head', 'Enemigos'],
           ['objetos', 'swap-bag', 'Objetos'],
+          ['imagenes', 'mona-lisa', 'Imágenes'],
           ['ajustes', 'cog', 'Ajustes'],
         ] as [string, UiIconName, string][])
       : []),
@@ -58,7 +60,8 @@ export function NavRail({ sub, onNewCharacter }: { sub: string; onNewCharacter: 
                 to={open ? base : `${base}/personajes/${c.id}`}
                 className={`sheet-tab ${open ? 'open' : ''} ${c.ownerId === uid ? 'mine' : ''}`}
                 style={{ ['--c' as string]: characterColor(c) }}
-                title={`${name} · ${c.hp}/${c.hpMax} de vida`}
+                title={`${name} · ${c.hp}/${c.hpMax} de vida${isGM || c.ownerId === uid ? ' · arrástralo al tablero para ponerlo ahí' : ''}`}
+                {...dragToBoard({ kind: 'pc', id: c.id }, isGM || c.ownerId === uid)}
               >
                 <Portrait src={c.image} name={name === HIDDEN_NAME ? '?' : name} round size="sm" />
                 <HpBar hp={c.hp} hpMax={c.hpMax} small />

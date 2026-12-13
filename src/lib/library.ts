@@ -1,5 +1,5 @@
 import { addDoc, collection, deleteDoc, doc, query, serverTimestamp, setDoc } from 'firebase/firestore'
-import { emptySheet, normalizeSheet, type Actions, type CampaignState } from './campaign'
+import { DEFAULT_BOARD, EMPTY_COMBAT, emptySheet, normalizeSheet, type Actions, type CampaignState } from './campaign'
 import { DEFAULT_SECTIONS, DEFAULT_STATS } from './data'
 import { db } from './firebase'
 import { useQuery } from './hooks'
@@ -112,7 +112,10 @@ export const LIBRARY_CAMPAIGN: Campaign = {
   currency: 'monedas',
 }
 
-/** Lo justo del estado de una partida para que el editor guarde en la biblioteca. */
+/**
+ * El estado de una «partida» vacía para que el editor de personajes guarde en la biblioteca.
+ * Tiene que estar completo: el editor lee cosas como las regiones (aquí no hay ninguna).
+ */
 export function libraryEditorState(uid: string, list: LibraryEntry[]): CampaignState {
   const act = {
     createCharacter: (c: Draft, sheet: Sheet) => saveToLibrary(uid, null, c, sheet),
@@ -128,6 +131,25 @@ export function libraryEditorState(uid: string, list: LibraryEntry[]): CampaignS
     isGM: false,
     characters: list.map((e) => ({ ...e.character, id: e.id, ownerId: uid })),
     sheets: Object.fromEntries(list.map((e) => [e.id, e.sheet])),
+    entries: [],
+    foes: [],
+    items: [],
+    pictures: [],
+    spotPicture: null,
+    board: DEFAULT_BOARD,
+    customBackground: '',
+    tileMap: null,
+    maps: [],
+    tokens: [],
+    images: [],
+    pings: [],
+    combat: EMPTY_COMBAT,
+    rolls: [],
+    rollsLoading: false,
+    chat: [],
+    whispers: {},
+    notes: {},
+    secrets: {},
     act,
-  } as unknown as CampaignState
+  }
 }

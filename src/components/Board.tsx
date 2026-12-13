@@ -1,7 +1,8 @@
 import type React from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type PointerEvent as RPointerEvent } from 'react'
 import { backgroundById } from '../lib/boards'
-import { canSeeHp, tokenHp, tokenImage, tokenLook, useCampaign } from '../lib/campaign'
+import { canSeeHp, isShown, showToAll, tokenHp, tokenImage, tokenLook, useCampaign } from '../lib/campaign'
+import { isBoardDrag, readDrag, type DragThing } from '../lib/dnd'
 import { conditionTitle, tokenConditions } from '../lib/conditions'
 import { ConditionEditor } from './Conditions'
 import { MapEditor, MapLayer, type MapDraft } from './MapPainter'
@@ -33,7 +34,21 @@ function clampView(v: View, w: number, h: number): View {
   return { z, x: clamp(v.x, w - WORLD.x2 * z, -WORLD.x1 * z), y: clamp(v.y, h - WORLD.y2 * z, -WORLD.y1 * z) }
 }
 
-export function Board({ apiRef, onOpenSheet, onOpenEntry }: { apiRef: MutableRefObject<BoardApi | null>; onOpenSheet: (id: string) => void; onOpenEntry: (id: string) => void }) {
+export function Board({
+  apiRef,
+  onOpenSheet,
+  onOpenEntry,
+  onDropThing,
+  onDropFiles,
+}: {
+  apiRef: MutableRefObject<BoardApi | null>
+  onOpenSheet: (id: string) => void
+  onOpenEntry: (id: string) => void
+  /** Algo arrastrado desde el panel (enemigo, PNJ, personaje, imagen), soltado en este punto del tablero. */
+  onDropThing: (thing: DragThing, at: { x: number; y: number }) => void
+  /** Archivos de imagen soltados desde el ordenador. */
+  onDropFiles: (files: File[], at: { x: number; y: number }) => void
+}) {
   const { campaign, board, customBackground, tileMap, maps, tokens, images, pings, combat, isGM, act } = useCampaign()
   // Mientras el máster pinta un mapa se ve solo ese mapa (sin fichas): es aparte y nadie más lo ve.
   const [draft, setDraft] = useState<MapDraft | null>(null)
@@ -48,6 +63,8 @@ export function Board({ apiRef, onOpenSheet, onOpenEntry }: { apiRef: MutableRef
   })
   const [selected, setSelected] = useState<{ kind: 'token' | 'image'; id: string } | null>(null)
   const [lightbox, setLightbox] = useState<string | null>(null)
+  // Se está arrastrando algo encima (para marcar el tablero como sitio donde soltarlo).
+  const [dropping, setDropping] = useState(false)
   // La primera vez que se abre la partida en este navegador, la vista se centra en la acción.
   const needsFit = useRef(!localStorage.getItem(viewKey))
   // Toda la vista pasa por aquí para no salirse de los límites del tablero.
@@ -189,6 +206,16 @@ export function Board({ apiRef, onOpenSheet, onOpenEntry }: { apiRef: MutableRef
 
   const selectedToken = selected?.kind === 'token' ? tokens.find((t) => t.id === selected.id) : undefined
   const selectedImage = selected?.kind === 'image' ? images.find((i) => i.id === selected.id) : undefined
+  const imageShown = Boolean(selectedImage && isShown(board, 'image', selectedImage.id))
+
+  // En combate, el escudo de quien se defiende (o está protegido) se ve en su ficha, para todos.
+  const shields = useMemo(() => {
+    const m = new Map<string, number>()
+    if (!combat.active) return m
+    for (const [id, d] of Object.entries(combat.defended ?? {})) if (d.round === combat.round) m.set(id, d.value)
+    for (const g of combat.guards ?? []) m.set(g.target, (m.get(g.target) ?? 0) + g.value)
+    return m
+  }, [combat])
 
   return (
     <div
@@ -204,7 +231,27 @@ export function Board({ apiRef, onOpenSheet, onOpenEntry }: { apiRef: MutableRef
         const w = toWorld(e.clientX, e.clientY)
         act.ping(w.x, w.y)
       }}
+      onDragOver={(e) => {
+        // Archivos del ordenador, solo el máster; lo demás (fichas, imágenes de la biblioteca), todos.
+        if (draft || !isBoardDrag(e) || (!isGM && !e.dataTransfer.types.includes('application/x-roly'))) return
+        e.preventDefault()
+        e.dataTransfer.dropEffect = 'copy'
+        if (!dropping) setDropping(true)
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false)
+      }}
+      onDrop={(e) => {
+        setDropping(false)
+        if (draft) return
+        e.preventDefault()
+        const at = toWorld(e.clientX, e.clientY)
+        const thing = readDrag(e)
+        if (thing) onDropThing(thing, at)
+        else if (isGM && e.dataTransfer.files.length) onDropFiles([...e.dataTransfer.files], at)
+      }}
     >
+      {dropping && <div className="drop-hint">Suéltalo donde quieras ponerlo</div>}
       <div className="world" data-pan="1" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.z})` }}>
         <div className="bg-tiles" data-pan="1" style={{ background: bg.color }} />
         {board.background === 'custom' && customBackground && <img className="bg-custom" data-pan="1" src={customBackground} alt="" draggable={false} />}
@@ -231,6 +278,7 @@ export function Board({ apiRef, onOpenSheet, onOpenEntry }: { apiRef: MutableRef
             cell={g}
             current={t.id === current}
             initiative={initiative.get(t.id)}
+            shield={shields.get(t.id)}
             selected={selected?.kind === 'token' && selected.id === t.id}
             onSelect={() => setSelected({ kind: 'token', id: t.id })}
           />
@@ -258,13 +306,21 @@ export function Board({ apiRef, onOpenSheet, onOpenEntry }: { apiRef: MutableRef
       )}
       {selectedImage && isGM && (
         <div className="image-tools" style={{ left: selectedImage.x * view.z + view.x, top: selectedImage.y * view.z + view.y - 44 }}>
-          <button className="btn small" onClick={() => act.updateBoard({ spotlight: { kind: 'image', id: selectedImage.id } })}>
-            Mostrar a todos en grande
+          <button className={`btn small ${imageShown ? 'active' : ''}`} onClick={() => showToAll(act, imageShown ? null : { kind: 'image', id: selectedImage.id })}>
+            {imageShown ? 'Dejar de mostrar a todos' : 'Mostrar a todos en grande'}
+          </button>
+          <button
+            className={`btn small ${selectedImage.hidden ? 'active' : ''}`}
+            onClick={() => act.patchImage(selectedImage.id, { hidden: !selectedImage.hidden })}
+            title={selectedImage.hidden ? 'Ahora solo la ves tú. Pulsa para que la vean todos en el tablero' : 'Quitarla de la vista de los jugadores sin borrarla'}
+          >
+            <Icon name={selectedImage.hidden ? 'eyeball' : 'sight-disabled'} /> {selectedImage.hidden ? 'Enseñar a los jugadores' : 'Ocultar a los jugadores'}
           </button>
           <button
             className="btn small ghost danger"
             onClick={() => {
               setSelected(null)
+              if (imageShown) showToAll(act, null)
               act.removeImage(selectedImage.id)
             }}
           >
@@ -327,7 +383,7 @@ function useDrag(z: number, onMove: (dx: number, dy: number) => void, onEnd: (dx
   }
 }
 
-function TokenView({ t, z, grid, cell, current, initiative, selected, onSelect }: { t: Token; z: number; grid: number; cell: number; current: boolean; initiative?: number; selected: boolean; onSelect: () => void }) {
+function TokenView({ t, z, grid, cell, current, initiative, shield, selected, onSelect }: { t: Token; z: number; grid: number; cell: number; current: boolean; initiative?: number; shield?: number; selected: boolean; onSelect: () => void }) {
   const state = useCampaign()
   const { characters, uid, isGM, act } = state
   const look = tokenLook(t, state)
@@ -380,6 +436,11 @@ function TokenView({ t, z, grid, cell, current, initiative, selected, onSelect }
     >
       <Portrait src={tokenImage(t, characters)} name={look.name} round size="md" />
       {initiative !== undefined && <span className="token-init">{initiative}</span>}
+      {shield !== undefined && (
+        <span className="token-shield" title={`Se defiende: ${shield}`}>
+          🛡{shield}
+        </span>
+      )}
       {conds.length > 0 && (
         <span className="token-conds">
           {conds.map((c) => (
@@ -421,8 +482,9 @@ function ImageView({ img, z, editable, selected, onSelect }: { img: BoardImage; 
   )
   const v = local ?? img
   return (
-    <div className={`board-image ${selected ? 'selected' : ''} ${editable ? 'movable' : ''}`} style={{ left: v.x, top: v.y, width: v.w, height: v.h }} {...move}>
+    <div className={`board-image ${selected ? 'selected' : ''} ${editable ? 'movable' : ''} ${img.hidden ? 'hidden-img' : ''}`} style={{ left: v.x, top: v.y, width: v.w, height: v.h }} {...move}>
       <img src={img.src} alt="" draggable={false} />
+      {img.hidden && <span className="badge hidden-badge">Oculta a los jugadores</span>}
       {selected && editable && <span className="resize-handle" {...resize} />}
     </div>
   )
