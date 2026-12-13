@@ -317,14 +317,14 @@ export function Board({
             <Icon name={selectedImage.hidden ? 'eyeball' : 'sight-disabled'} /> {selectedImage.hidden ? 'Enseñar a los jugadores' : 'Ocultar a los jugadores'}
           </button>
           <button
-            className="btn small ghost danger"
+            className="btn small danger-soft"
             onClick={() => {
               setSelected(null)
               if (imageShown) showToAll(act, null)
               act.removeImage(selectedImage.id)
             }}
           >
-            Quitar
+            <Icon name="trash-can" /> Quitar del tablero
           </button>
         </div>
       )}
@@ -540,6 +540,7 @@ function TokenPopover({ t, left, top, tokenLeft, onClose, onOpenSheet, onOpenEnt
       <header className="row">
         <strong>{look.name}</strong>
         <span className="spacer" />
+        {t.kind === 'pc' && <span className="owner-dot" style={{ background: look.color }} title="Color del personaje" />}
         <button className="btn icon ghost" onClick={onClose} aria-label="Cerrar">
           ✕
         </button>
@@ -606,12 +607,11 @@ function TokenPopover({ t, left, top, tokenLeft, onClose, onOpenSheet, onOpenEnt
           </button>
         )}
         {isGM && (
-          <button className="btn small ghost danger" onClick={remove}>
-            Quitar del tablero
+          <button className="btn small danger-soft" onClick={remove}>
+            <Icon name="trash-can" /> Quitar del tablero
           </button>
         )}
       </div>
-      {t.kind === 'pc' && <span className="owner-dot" style={{ background: look.color }} />}
     </div>
   )
 }

@@ -492,7 +492,7 @@ button.tag:hover { background: var(--control-2); color: var(--texto); }
 .pop-hp { display: flex; flex-direction: column; gap: .35rem; }
 .dmg-row { display: flex; gap: .35rem; }
 .dmg-row input { width: 4.2rem; text-align: center; padding: .3rem; font-weight: 800; }
-.owner-dot { position: absolute; top: 12px; right: 46px; width: 10px; height: 10px; border-radius: 50%; }
+.owner-dot { flex: 0 0 auto; width: 12px; height: 12px; border-radius: 50%; box-shadow: 0 0 0 2px rgba(0, 0, 0, .3); }
 
 .zoom-controls { position: absolute; right: 18px; bottom: 18px; display: flex; flex-direction: column; gap: 6px; z-index: 16; }
 .zoom-controls .btn { background: var(--fondo-2); width: 2.5rem; height: 2.5rem; font-size: 1.15rem; }
