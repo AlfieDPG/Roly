@@ -7,7 +7,7 @@ import type { Campaign } from '../lib/types'
 import { CharacterEditor } from '../components/CharacterEditor'
 import { Empty, Icon, Portrait } from '../components/ui'
 import { CampaignContext, characterColor, memberColor } from '../lib/campaign'
-import { deleteFromLibrary, libraryEditorState, useLibrary } from '../lib/library'
+import { LIBRARY_DENIED, deleteFromLibrary,libraryEditorState, useLibrary } from '../lib/library'
 
 export function Home() {
   const { user, name } = useAuth()
@@ -125,7 +125,7 @@ export function Home() {
 
 /** «Mis personajes»: personajes preparados fuera de las partidas, para traerlos a cualquiera. */
 function MyCharacters({ uid }: { uid: string }) {
-  const { list, loading } = useLibrary(uid)
+  const { list, loading, error } = useLibrary(uid)
   const [editing, setEditing] = useState<string | null>(null) // 'nuevo' o el id
 
   return (
@@ -141,6 +141,8 @@ function MyCharacters({ uid }: { uid: string }) {
       <p className="hint">Prepáralos aquí y, al entrar en una partida, pulsa «Nuevo personaje» y tráete el que quieras (se lleva una copia).</p>
       {loading ? (
         <Empty>Cargando…</Empty>
+      ) : error ? (
+        <p className="error">{error === 'permission-denied' ? LIBRARY_DENIED : `No se han podido cargar tus personajes (${error})`}</p>
       ) : list.length === 0 ? (
         <Empty>Aún no tienes personajes guardados.</Empty>
       ) : (

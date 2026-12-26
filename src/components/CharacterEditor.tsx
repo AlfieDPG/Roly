@@ -85,7 +85,9 @@ export function CharacterEditor({ id, onClose, onSaved }: { id: string | null; o
         await act.saveCharacter(id, data, sheet)
         onSaved?.(id, data)
       } else {
-        onSaved?.(await act.createCharacter(data, sheet), data)
+        // Fuera de la llamada: sin onSaved, «onSaved?.(…)» ni siquiera evalúa lo de dentro y no se guardaba.
+        const newCharacterId = await act.createCharacter(data, sheet)
+        onSaved?.(newCharacterId, data)
       }
       onClose()
     } catch (e) {

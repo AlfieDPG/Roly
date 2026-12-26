@@ -30,16 +30,24 @@ export function useLibrary(uid: string | null) {
   const r = useQuery<Omit<LibraryEntry, 'id'>>(q, `library:${uid}`)
   const list = r.data.map((e) => ({ id: e.id, character: e.character, sheet: normalizeSheet(e.sheet) }))
   list.sort((a, b) => a.character.name.localeCompare(b.character.name, 'es'))
-  return { list, loading: r.loading }
+  return { list, loading: r.loading, error: r.error }
 }
+
+/** Si Firebase no deja usar la biblioteca, casi siempre es que las reglas publicadas son antiguas. */
+export const LIBRARY_DENIED = 'Firebase no da permiso para «Mis personajes»: hay que publicar el firestore.rules actual en la consola'
 
 export async function saveToLibrary(uid: string, id: string | null, character: Draft, sheet: Sheet): Promise<string> {
   const data = { character, sheet, updatedAt: serverTimestamp() }
-  if (id) {
-    await setDoc(doc(libraryCol(uid), id), data)
-    return id
+  try {
+    if (id) {
+      await setDoc(doc(libraryCol(uid), id), data)
+      return id
+    }
+    return (await addDoc(libraryCol(uid), data)).id
+  } catch (e) {
+    if ((e as { code?: string }).code === 'permission-denied') throw new Error(LIBRARY_DENIED, { cause: e })
+    throw e
   }
-  return (await addDoc(libraryCol(uid), data)).id
 }
 
 export const deleteFromLibrary = (uid: string, id: string) => deleteDoc(doc(libraryCol(uid), id))
